@@ -3,10 +3,11 @@
 # generator, regenerate compact_sedan, and run the validator with its OWN exit
 # code unmasked. Log gets the full header (command, diff, tree, HEAD, status).
 set -uo pipefail
-cd ~/voltlink
+cd "$(dirname "$0")/../.."
 export PATH="$HOME/.nvm/versions/node/v24.19.0/bin:$PATH"
 export BLENDER="${BLENDER:-$HOME/.local/bin/blender}"
-LOG=~/voltlink-handoff/evidence/round2/v2/mutation/R2-39.basis-chain-inverse2.log
+LOG="${R39_LOG:-evidence/round2/v2/mutation/R2-39.basis-chain-inverse2.log}"
+mkdir -p "$(dirname "$LOG")"
 if [ -e "$LOG" ]; then echo "exists: $LOG"; exit 1; fi
 python3 - <<'EOF'
 p = 'blender/scripts/generate_vehicle.py'

@@ -33,7 +33,6 @@ const PRIVATE_IP_ALLOW_FILES = new Set([
   'apps/api/src/core/env.ts',
   'apps/api/test/ssrf.test.ts',
   'apps/api/test/phase2-security.test.ts',
-  '.env.example',
 ]);
 
 // npm registry metadata in the lockfile carries maintainer emails.
