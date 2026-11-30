@@ -1,109 +1,54 @@
-# VoltLink Docker Compose install guide
+# Install VoltLink with Docker Compose
 
-This is THE VoltLink install guide for Docker Compose. Every other install doc
-in this repo points here; if one contradicts this file, this file wins.
-
-The stack pulls the published image `ghcr.io/atvriders/voltlink` — nothing in
-the install path builds an image locally. Building from source is a separate,
-documented overlay (`docker-compose.build.yml`), never an install step.
-
-Runnable blocks are marked with `<!-- run: <name> -->`; CI's compose acceptance
-runs them verbatim with printed substitutions (the compose files come from the
-checkout, the image is the run's image via a `COMPOSE_FILE` the runner exports
-with the CI overlay, and the in-file defaults mean no env file and no `PUBLIC_URL`
-case are needed).
+One file, no `.env`, no build step. The stack pulls the published image, every
+setting — the three secrets included — is a literal value in that file, and it
+runs behind a Cloudflare Tunnel whose connector can live on another machine.
 
 ## 1. Requirements
 
-- Docker Engine with the Compose plugin v2.20 or newer (`docker compose version`
-  must print 2.20+; `docker-compose.yml` uses `include:`).
-- **linux/amd64 only** — the image is built and verified for amd64 (see
-  [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)).
-- ~2 GB free RAM and ~2 GB disk for the database volume.
-- A host name you control (HTTPS) or localhost for a trial.
-- Ports published by default: `127.0.0.1:3110` (web) and, with the status
-  profile, `127.0.0.1:3001` (status). PostgreSQL and Redis stay on an internal
-  network and publish nothing.
+- Docker Engine 24+ with Compose **v2.24 or newer** (the production file uses
+  YAML anchors and healthchecks; `docker compose version` prints it).
+- 2 GB RAM free, ~1 GB disk for the image plus the growth of your own data.
+- A hostname for the tunnel, e.g. `voltlink.example.com`.
+- Nothing else: PostgreSQL and Redis run as containers on an internal network.
 
-## 2. Get the files
+## 2. Get the file
 
-Download both files from the release tag's URL so the files and the image
-always match (`docker-compose.yml` is the entry point; it includes the
-production file):
+One file is the whole stack. Download it from the release tag so the file and
+the image version always match:
 
-<!-- run: get-files -->
+<!-- run: get-file -->
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Atvriders/voltlink/v1.1.2/docker-compose.yml -o docker-compose.yml
-curl -fsSL https://raw.githubusercontent.com/Atvriders/voltlink/v1.1.2/compose.production.yml -o compose.production.yml
-curl -fsSL https://raw.githubusercontent.com/Atvriders/voltlink/v1.1.2/.env.example -o .env.example
+curl -fsSL https://raw.githubusercontent.com/Atvriders/voltlink/v1.2.0/docker-compose.yml -o docker-compose.yml
 ```
 
-The image reference is `ghcr.io/atvriders/voltlink` — the exact image the
-GitHub Actions CI pipeline builds, verifies and publishes; the tag defaults to
-`v1.1.2` and nothing in the install path ever builds an image. Pin the exact
-CI-verified digest for immutable deployments (see
-[Configuration](CONFIGURATION.md#image-reference)).
+`compose.production.yml` still exists for one release as a shim
+(`name` + `include: [docker-compose.yml]`) so an install that runs
+`-f compose.production.yml` keeps working; it goes away in the next release.
+See [UPGRADING.md](UPGRADING.md).
 
-## 3. Secrets (no `.env` required)
+## 3. Set your public address
 
-Every required value already has a default inside the compose file — the stack
-starts with no `.env` file at all. The defaults are local-trial quality: the
-web role binds to `127.0.0.1`, `PUBLIC_URL` defaults to
-`http://localhost:3110`, and the three secrets are published defaults. Before
-exposing the stack to anything but localhost, replace them in one guarded
-block (the guard refuses to overwrite an existing `.env`):
+Open `docker-compose.yml` and set `PUBLIC_URL` in the SETTINGS block at the top.
+It is the only required edit: links, cookies, passkeys and provider callbacks
+are all derived from it.
 
-<!-- run: rotate-secrets -->
+<!-- run: set-public-url -->
 
 ```bash
-[ ! -e .env ] || { echo '.env already exists — refusing to overwrite it' >&2; exit 1; }
-umask 077
-printf 'JWT_SECRET=%s\n' "$(openssl rand -hex 32)" > .env
-printf 'VL_MASTER_KEY=%s\n' "$(openssl rand -base64 32)" >> .env
-printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 16)" >> .env
+sed -i 's|^  PUBLIC_URL: .*|  PUBLIC_URL: https://voltlink.example.com|' docker-compose.yml
 ```
 
-`VL_MASTER_KEY` must be exactly 32 random bytes in standard base64 — the
-command above is the canonical way. `.env` is an override file: any variable
-in it wins over the compose-file default. Back it up with the rest of your
-secrets.
+Replace the placeholder with your tunnel's hostname. Leaving the placeholder
+serves broken links, so the file ships no convenient guess.
 
-`PUBLIC_URL` needs no `.env` entry for a localhost trial — it is the default.
-For the other two supported cases:
-
-**Plain-HTTP LAN deployment** (passkeys and web push stay unavailable without
-HTTPS):
-
-<!-- run: env-lan -->
-
-```bash
-printf 'PUBLIC_URL=http://192.0.2.10:3110\n' >> .env
-printf 'VL_ALLOW_INSECURE_HTTP=true\n' >> .env
-```
-
-**HTTPS behind a reverse proxy** (recommended for anything real):
-
-<!-- run: env-https -->
-
-```bash
-printf 'PUBLIC_URL=https://voltlink.example.com\n' >> .env
-printf 'TRUST_PROXY=1\n' >> .env
-```
-
-If you set passkeys up, `VL_WEBAUTHN_RP_ID` must equal the `PUBLIC_URL` host or
-a parent domain of it (boot refuses anything else). For
-`https://voltlink.example.com` the default is correct; for a subdomain such as
-`https://cars.example.net`, set:
-
-<!-- run: env-webauthn -->
-
-```bash
-printf 'VL_WEBAUTHN_RP_ID=example.net\n' >> .env
-```
-
-Placeholder-looking secrets are refused at boot, so a `change-me` value fails
-loudly instead of running silently.
+In the same block, `TRUST_PROXY` decides which peers may set
+`X-Forwarded-For`/`-Proto`. It ships as `1` — one proxy hop, the tunnel
+connector. When you know the connector's address, prefer it:
+`TRUST_PROXY: '192.0.2.10'` or a CIDR list such as `198.51.100.0/24`, and
+firewall port 3110 to that address. The literal `true` is refused at boot: it
+would let any client choose its own address and defeat per-IP rate limits.
 
 ## 4. Start
 
@@ -113,58 +58,73 @@ loudly instead of running silently.
 docker compose up -d --wait
 ```
 
-`--wait` returns only after every role is healthy. Watch the logs with
-`docker compose logs -f`.
+What starts, in order: `secrets` (one-shot) → `postgres` → `migrate` (one-shot)
+→ `web`, `worker`, `scheduler`. `--wait` returns when every long-running role is
+healthy.
+
+`web` publishes `0.0.0.0:3110` so a connector on another machine can reach it;
+nothing else is published. For a localhost-only trial change that line to
+`'127.0.0.1:3110:3000'` and set `PUBLIC_URL: http://localhost:3110` plus
+`VL_ALLOW_INSECURE_HTTP: 'true'`.
+
+### The three secrets
+
+`POSTGRES_PASSWORD`, `JWT_SECRET` and `VL_MASTER_KEY` are literal values in the
+SETTINGS block, so the file you just downloaded runs with no other input. They
+are therefore identical on every install. **Before you put real data in, replace
+them** — the block contains a one-line `sed` recipe that writes a copy with fresh
+values, and the password must also appear in `DATABASE_URL`.
+
+Keep a copy of `VL_MASTER_KEY`: it is the only thing that can decrypt the stored
+provider tokens and TOTP secrets.
+
+Rotating later means §10.
 
 ## 5. First-run setup
 
-On a fresh install the web role logs a setup token on every boot until setup is
-complete (the token changes on each boot). Read the latest one with the guide
-command:
+The web role prints a one-time setup token at boot:
 
-<!-- run: read-token -->
+<!-- run: token -->
 
 ```bash
 docker compose logs web | grep 'first-run setup token' | tail -1 | awk '{print $NF}'
 ```
 
-Open `http://localhost:3110/setup` (or your PUBLIC_URL's `/setup`), paste the
-token, and create the instance administrator. After setup you land on the
-overview and the token stops being logged. If you lose a boot log before
-finishing setup, restart the stack and read the token again.
+Open the URL you set as `PUBLIC_URL`, paste the token into the setup form, and
+create the first administrator. The token is single-use.
 
-## 6. Demo mode
+## 6. Cloudflare Tunnel
 
-Sign in, open **Providers → Demo provider → Connect**, and the fictional demo
-fleet appears. Demo data is clearly marked and fictional.
+The connector runs wherever you like — another machine on the same network is
+the common case. This install publishes the origin on port 3110, and the
+tunnel's public hostname points at it:
+
+- **Public hostname:** `voltlink.example.com`
+- **Service:** type `HTTP`, URL `http://192.0.2.10:3110` — this host's LAN
+  address. (Documentation addresses are used throughout this guide; substitute
+  your own.)
+
+Then keep `TRUST_PROXY` as described in §3, and firewall port 3110 so only the
+connector can reach it. That is the whole configuration: the app sees
+`X-Forwarded-Proto: https` through the connector and keeps the session cookie.
+
+If the connector runs in a container **on this same host**, you do not need the
+LAN port at all: put it on the `voltlink_internal` network with a shared alias
+and point the tunnel at `http://web:3000`, then change `web`'s `ports:` line to
+bind `127.0.0.1` only (or remove it).
 
 ## 7. Optional extras
 
-**SMTP** — without `SMTP_URL`, transactional mail is suppressed (one log line
-per mail, never the body or a link) and the boot log says so. To send real mail:
+**Status page** — an independent public role on its own port, `--profile status`,
+published at `127.0.0.1:3001`. Change that line to `'0.0.0.0:3001:3001'` if the
+tunnel should reach it too.
 
-```bash
-printf 'SMTP_URL=smtp://user:pass@example.invalid:587\n' >> .env
-```
-
-**Status page** — the public status site on its own port:
-
-<!-- run: status-profile -->
-
-```bash
-docker compose --profile status up -d --wait
-```
-
-It serves on `127.0.0.1:3001`. Move only the host side with
-`VOLTLINK_STATUS_PORT=3002` in `.env` if `3001` is taken; the container keeps
-its own `STATUS_PORT`.
-
-**Tesla command proxy** — see [TESLA_SETUP.md](TESLA_SETUP.md); the profile is
+**Tesla Fleet API proxy** — see [TESLA_SETUP.md](TESLA_SETUP.md); the profile is
 `tesla` and the app roles reach the proxy over the shared `egress` network.
 
-## 8. Reverse proxy examples
+## 8. Reverse proxies other than a tunnel
 
-**Caddy** (https://caddyserver.com):
+Caddy or nginx in front of the port works exactly as before:
 
 ```
 voltlink.example.com {
@@ -172,104 +132,63 @@ voltlink.example.com {
 }
 ```
 
-With the status profile, add `status.example.com { reverse_proxy 127.0.0.1:3001 }`.
-
-**nginx**:
-
-```nginx
-server {
-    listen 443 ssl;
-    server_name voltlink.example.com;
-    location / { proxy_pass http://127.0.0.1:3110; proxy_set_header Host $host; }
-}
-```
-
-Set `TRUST_PROXY=1` in `.env` for one proxy hop.
-
-**Cloudflare Tunnel** — when `cloudflared` runs on another machine, the tunnel
-has to reach the origin over the network, and the app has to trust the
-forwarded scheme:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Atvriders/voltlink/v1.1.2/docker-compose.tunnel.yml -o docker-compose.tunnel.yml
-docker compose -f docker-compose.yml -f docker-compose.tunnel.yml up -d --wait
-```
-
-The overlay needs two values from the environment (`.env` or the shell):
-
-```
-PUBLIC_URL=https://voltlink.example.com
-VOLTLINK_BIND_ADDRESS=192.168.1.67
-```
-
-`PUBLIC_URL` is the tunnel's public hostname and is required — the overlay
-fails fast without it, because the app uses it for absolute links, cookies and
-WebAuthn, and a wrong value is the difference between a working tunnel and a
-login loop. `VOLTLINK_BIND_ADDRESS` must be an address the connector can
-actually reach; the default `127.0.0.1` is visible only on this host. Keep it
-to the LAN address rather than `0.0.0.0` where you can, and firewall that port
-to the connector. It cannot be set by the overlay itself: port publishing is
-interpolated once, before any overlay is merged, and Compose concatenates
-`ports` across files — an override there would publish 3110 twice.
-
-In the tunnel's public hostname rule, point the service at
-`http://192.168.1.67:3110` (your bind address). The overlay sets
-`TRUST_PROXY=1` for you — one hop, the connector — which is what makes the app
-see `https` and keep the session cookie. Do not set that variable to the bare
-boolean value: the web role refuses to boot with it, because it would let any
-client choose its own `X-Forwarded-For`.
-
-Connector on this host instead? You do not need the overlay: point that tunnel
-at `http://127.0.0.1:3110` and set only `PUBLIC_URL` and `TRUST_PROXY=1`.
-Either way `VL_ALLOW_INSECURE_HTTP` stays off — the public URL is https.
+Set `TRUST_PROXY` to the proxy's address (or `1` for a single hop), and set
+`PUBLIC_URL` to the public https URL.
 
 ## 9. Backups and upgrades
 
-Backup, restore and the migrate role: [BACKUP_RESTORE.md](BACKUP_RESTORE.md).
-Upgrades: [UPGRADING.md](UPGRADING.md) — in short, set the new tag and
-`docker compose pull && docker compose up -d --wait`.
+Back up the `voltlink_pgdata` volume **and** the three secret values from your
+compose file: a dump without `VL_MASTER_KEY` cannot restore encrypted values.
+See [BACKUP_RESTORE.md](BACKUP_RESTORE.md).
 
-## 10. Scaling
+To upgrade: download the new `docker-compose.yml`, copy your `PUBLIC_URL`, the
+three secrets and `DATABASE_URL` into it, then `docker compose pull &&
+docker compose up -d --wait`. The schema migrates itself. Details and the two
+v1.1.x migration cases: [UPGRADING.md](UPGRADING.md).
 
-Do **not** run `--scale web=2`: the web role publishes a fixed host port
-(`127.0.0.1:3110`), and the first-run setup token is logged per boot, so a
-second replica can neither bind the port nor share the setup state. The stack
-is designed for one replica per role; scale the host instead.
+## 10. Rotating the secrets
+
+Everything is in the one file, so rotation is an edit plus a restart:
+
+1. **JWT_SECRET** — set a new `openssl rand -hex 32` value. Everyone is signed
+   out; nothing is lost.
+2. **VL_MASTER_KEY** — keep the old key and add a new one:
+   `VL_MASTER_KEYS: 'v1:<old key>'`, `VL_MASTER_KEY: '<new key>'`,
+   `VL_MASTER_KEY_VERSION: '2'`. Existing envelopes still decrypt with v1 while
+   new ones use v2.
+3. **POSTGRES_PASSWORD** — change it inside the database first, then in the file
+   (both the password line and `DATABASE_URL`):
+
+   ```bash
+   docker compose exec postgres psql -U voltlink -d voltlink \
+     -c "ALTER ROLE voltlink PASSWORD '<new password>'"
+   ```
+
+   then edit the file and `docker compose up -d`.
+
+`docker compose up -d --wait` applies everything. The web role refuses to boot
+with the v1.1.x published default secrets when `PUBLIC_URL` is not localhost.
 
 ## 11. Stop, reset, uninstall
 
-<!-- run: down -->
-
 ```bash
-docker compose down
+docker compose down       # keeps the database volume
+docker compose down -v    # deletes it — and with it everything in the database
 ```
 
-`down` keeps the `pgdata` volume (your data). A full reset including data:
-
-<!-- run: down-v -->
-
-```bash
-docker compose down -v
-```
-
-Remove the image with `docker image rm ghcr.io/atvriders/voltlink:v1.1.2`.
-If the directory is not named `voltlink`, pass `-p voltlink` to every command
-so the project name (and the `voltlink_pgdata` volume) stays the same.
+Deleting the volume without keeping `VL_MASTER_KEY` means the data you backed up
+can never be decrypted, so copy the three secret values out of the file first.
 
 ## 12. Troubleshooting
 
-Boot refuses to start with a clear message for each of these; the fix is in the
-message itself:
+The roles fail closed with a message that names the fix. The common ones:
 
-| Boot error                                                       | Fix                                                                                     |
-| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `PUBLIC_URL must be an https:// URL in production…`              | Use HTTPS, or set `VL_ALLOW_INSECURE_HTTP=true` for a plain-HTTP LAN deployment.        |
-| `VL_WEBAUTHN_RP_ID (…) must equal the PUBLIC_URL host…`          | Set `VL_WEBAUTHN_RP_ID` to the host or a parent domain.                                 |
-| `JWT_SECRET is missing or too short` / placeholder refusal       | Generate a real secret (`openssl rand -hex 32`), never a placeholder.                   |
-| `VL_MASTER_KEY must be 32 bytes when base64-decoded`             | `openssl rand -base64 32`.                                                              |
-| `VL_MASTER_KEY_VERSION must be a positive integer` / ring errors | Fix `VL_MASTER_KEY_VERSION` or the `VL_MASTER_KEYS` entries (`vN:base64`).              |
-| `MAIL_TO_CONSOLE=true is not allowed in production`              | Set `SMTP_URL` and remove `MAIL_TO_CONSOLE`.                                            |
-| `VL_DEV_ECHO_TOKENS=1 …`                                         | Development-only switch; remove it in production.                                       |
-| Stack boots with the published default secrets                   | Local-trial defaults; run the §3 rotation before exposing it to anything but localhost. |
+| Message                                                    | Meaning                                                                                                              |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `VL_MASTER_KEY must be 32 bytes when base64-decoded`       | A hand-edited master key is hex, not base64. Regenerate it with `docker compose run --rm secrets rotate`.            |
+| `refusing to serve the published v1.1.x default secret(s)` | The install still uses the v1.1.x values. Replace them in the compose file (§10).                                    |
+| `PUBLIC_URL must be an https:// URL in production`         | `PUBLIC_URL` is still the placeholder or plain http. Set the tunnel hostname.                                        |
+| `TRUST_PROXY is unsafe`                                    | The bare boolean is refused at boot; use a hop count (`1`) or the connector's address.                               |
+| `password authentication failed for user "voltlink"`       | `POSTGRES_PASSWORD` and the password inside `DATABASE_URL` differ, or the database was created with a different one. |
 
-See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for runtime issues.
+More: [TROUBLESHOOTING.md](TROUBLESHOOTING.md).

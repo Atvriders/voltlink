@@ -1,8 +1,8 @@
 # Configuration
 
 All configuration is environment variables. In Docker Compose they come from
-the defaults baked into `compose.production.yml`, overridden by `.env` or the
-environment (`.env.example` lists every variable); bare-metal exports them
+All configuration is environment variables. In Docker Compose they are the
+literal values in `docker-compose.yml`'s SETTINGS block — edit the file, the install path has no env file; bare-metal exports them directly.
 directly.
 
 ## Required
@@ -108,11 +108,5 @@ fictional basemap.
 
 ## Image reference (Docker Compose)
 
-| Variable                | Default     | Description                                                                                                                                                                                                   |
-| ----------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `COMPOSE_FILE`          | unset       | Compose entry point. `docker-compose.yml` (downloaded together with `compose.production.yml`) includes the production file, so every command is a bare `docker compose` with no `.env` and no `COMPOSE_FILE`. |
-| `VOLTLINK_IMAGE_TAG`    | `v1.1.2`    | Release tag the compose file ships with; leave unset to use it. `check:compose` fails if it stops matching the package version. `latest` stays opt-in.                                                        |
-| `VOLTLINK_IMAGE_DIGEST` | empty       | Pin the exact `ghcr.io/atvriders/voltlink@sha256:<digest>` for immutable deployments.                                                                                                                         |
-| `VOLTLINK_BIND_ADDRESS` | `127.0.0.1` | Address the published ports bind to. Use a reverse proxy instead of `0.0.0.0`.                                                                                                                                |
-| `VOLTLINK_STATUS_PORT`  | `3001`      | Host port the `status` profile publishes on (compose-only; the container always listens on `STATUS_PORT`).                                                                                                    |
-| `VOLTLINK_DATABASE_URL` | —           | Optional external PostgreSQL URL; unset = the bundled `postgres` service, whose password is `POSTGRES_PASSWORD`.                                                                                              |
+| Variable | Default | Description |
+| -------- | ------- | ----------- |

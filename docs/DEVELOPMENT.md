@@ -12,7 +12,7 @@
 git clone https://github.com/Atvriders/voltlink.git
 cd voltlink
 npm ci
-cp .env.example .env                    # then export the values you need
+cp apps/api/.env.example apps/api/.env   # then export the values you need
 npx prisma generate --schema apps/api/prisma/schema.prisma
 npx prisma migrate deploy --schema apps/api/prisma/schema.prisma
 ```

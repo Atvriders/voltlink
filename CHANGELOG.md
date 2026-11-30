@@ -4,6 +4,77 @@ All notable changes to VoltLink are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] — proposed (not tagged)
+
+The install is one file. `docker-compose.yml` is the production file: it pulls
+the published image, holds every setting — the three secrets included — as a
+literal value, and needs no `.env` and no second file.
+`docker compose up -d --wait` is the whole install.
+
+### Changed
+
+- **Single production file.** `docker-compose.yml` is self-contained; the
+  `include:` indirection is gone. Every user setting is a literal in one marked
+  SETTINGS block with a comment on each value, and there is no `${...}`
+  interpolation anywhere, so a stray `.env` or shell variable cannot change a
+  setting.
+- **`compose.production.yml` is a one-release shim** (`name` + `include`) so an
+  install that still passes `-f compose.production.yml` keeps working. It is
+  removed in the next release.
+- **`docker-compose.tunnel.yml` is deleted.** Its settings are the defaults:
+  `web` publishes `0.0.0.0:3110` and `TRUST_PROXY` is `1`.
+- **Removed compose variables:** `COMPOSE_FILE` in a `.env`,
+  `VOLTLINK_IMAGE_TAG`, `VOLTLINK_IMAGE_DIGEST`, `VOLTLINK_BIND_ADDRESS`,
+  `VOLTLINK_STATUS_PORT`, `VOLTLINK_DATABASE_URL`. `.env.example` is deleted.
+- **Secrets ship in the file.** `POSTGRES_PASSWORD`, `JWT_SECRET` and
+  `VL_MASTER_KEY` are literal values so a download runs immediately; the
+  SETTINGS block carries a one-line recipe that writes a copy with fresh ones,
+  and the guide says to use it before storing real data.
+- **Boot refuses the v1.1.x published defaults** when `PUBLIC_URL` is not
+  localhost, and names the rotation section of the guide.
+
+### Security
+
+- A 32-character hex `VL_MASTER_KEY` is rejected with its decoded length and
+  the generator to use; `check:compose` replays the same rule against the
+  shipped value, plus `JWT_SECRET` length, `POSTGRES_PASSWORD` length and a
+  matching `DATABASE_URL`.
+- New `check:addresses` gate: no RFC 1918 address and no absolute home or
+  handoff path in any tracked file. It found a real LAN address that had
+  shipped in v1.1.2's guide.
+- `tag-release` writes the version tag (it needed `packages: write` and a ghcr
+  login before v1.1.1).
+
+## [1.1.2] — 2026-11-28
+
+### Added
+
+- `docker-compose.tunnel.yml`: an opt-in overlay for a Cloudflare Tunnel whose
+  connector runs on another machine (`PUBLIC_URL` required, `TRUST_PROXY=1`).
+
+### Fixed
+
+- `VL_MASTER_KEY must be 32 bytes when base64-decoded` now reports the decoded
+  length and the character count and names `openssl rand -base64 32`, instead
+  of a message that reads like an application bug.
+- `check:compose` replays the runtime secret validators against the shipped
+  defaults, so a compose file that cannot boot can no longer pass the gate.
+
+## [1.1.1] — 2026-11-27
+
+### Fixed
+
+- `tag-release` failed with `401 Unauthorized` on every tag: the job wrote a
+  manifest with `packages: read` and no registry login.
+- The image build failed scans on `libpam*` and `libzstd1`: the pinned base
+  digest predates bookworm-security updates, so the fixed versions are
+  installed explicitly rather than ignored.
+- `verify-published` and `tag-release` read the image's version/revision
+  labels from the pulled image config; `buildx imagetools` has no
+  `.Image.Labels` template field, so the old check could never pass.
+- The healthcheck freshness test read the clock twice per assertion and failed
+  at random under load.
+
 ## [1.1.0] — 2026-11-20
 
 The round-2 verification release. v1.0.0 could not complete first-run setup

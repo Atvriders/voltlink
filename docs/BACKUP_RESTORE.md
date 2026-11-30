@@ -20,12 +20,10 @@ docker compose exec -T postgres pg_dump -U voltlink -d voltlink -Fc \
 real host (`backup_$(date +%F).dump`); automate with cron and keep the last N
 dumps off-host.
 
-Also export the secrets and store them in a password manager. Run this on the
-host — it is not part of the runnable block above, so CI never prints them:
-
-```bash
-grep -E '^(VL_MASTER_KEY|JWT_SECRET|POSTGRES_PASSWORD)=' .env
-```
+Also copy the three secret values out of `docker-compose.yml`'s SETTINGS block
+(`VL_MASTER_KEY`, `JWT_SECRET`, `POSTGRES_PASSWORD`) and store them in a password
+manager. They are the only copy: the master key decrypts the sealed provider
+tokens and TOTP secrets inside the dump.
 
 The repository ships `scripts/backup-restore.sh` for the same flow
 (`backup <file>` / `restore <file> <fresh-database-name>`); it is the
@@ -81,11 +79,12 @@ done
 <!-- run: restore-boot -->
 
 ```bash
-# 4. point the stack at the restored database and boot — the migrate role
-#    applies any newer migrations under the advisory lock
-set -a; . ./.env; set +a
-printf 'VOLTLINK_DATABASE_URL=postgresql://voltlink:%s@postgres:5432/voltlink_restore\n' \
-  "$POSTGRES_PASSWORD" >> .env
+# 4. swap the restored database in place and boot — the migrate role applies
+#    any newer migrations under the advisory lock. No file edit is needed.
+docker compose exec -T postgres psql -U voltlink -d postgres -c \
+  "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='voltlink'" >/dev/null
+docker compose exec -T postgres psql -U voltlink -d postgres -c 'DROP DATABASE voltlink'
+docker compose exec -T postgres psql -U voltlink -d postgres -c 'ALTER DATABASE voltlink_restore RENAME TO voltlink'
 docker compose up -d --wait
 ```
 

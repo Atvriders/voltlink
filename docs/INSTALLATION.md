@@ -6,10 +6,10 @@ optional standalone status site, all built from one Docker image.
 ## Supported paths
 
 1. **Docker Compose (recommended)** — the single install guide is
-   [DOCKER_COMPOSE.md](DOCKER_COMPOSE.md): download `docker-compose.yml` and
-   `compose.production.yml` for the release, then `docker compose up -d
---wait`. No `.env` file — every required value has a default inside the
-   compose file. The stack pulls the image the CI pipeline built and published
+   [DOCKER_COMPOSE.md](DOCKER_COMPOSE.md): download `docker-compose.yml` for the
+   release, set `PUBLIC_URL` in it, then `docker compose up -d --wait`. One
+   file, no env file, and the secrets are generated into a volume on first
+   start. The stack pulls the image the CI pipeline built and published
    (`ghcr.io/atvriders/voltlink`) and never builds.
 2. **From source** — for development or bare-metal servers with existing
    PostgreSQL/Redis. See below and [Development](DEVELOPMENT.md).
@@ -61,12 +61,16 @@ on registration and never accepted again.
 ## Docker Compose
 
 The single Docker Compose guide is [DOCKER_COMPOSE.md](DOCKER_COMPOSE.md):
-download `docker-compose.yml` and `compose.production.yml` from the release
-tag's URL, then the bare `docker compose up -d --wait` works — no `.env` file
-and no `COMPOSE_FILE`, because every required value has a default inside the
-compose file (`docker-compose.yml` includes the production file and sets the
-project name). Everything pulls `ghcr.io/atvriders/voltlink` — the image the
-GitHub Actions CI pipeline builds, verifies and publishes — nothing builds.
+download `docker-compose.yml` from the release tag's URL, set `PUBLIC_URL` in
+it, then `docker compose up -d --wait`. One file, no env file: the settings are
+literal values in the file's SETTINGS block, and the three secrets are generated
+into the `secrets` volume on first start. `compose.production.yml` is a shim for
+one release (`name` + `include`) so an install that still names it keeps
+working. Everything pulls `ghcr.io/atvriders/voltlink` — the image the GitHub
+Actions CI pipeline builds, verifies and publishes — nothing builds.
+
+The `.env` further down this page is systemd's `EnvironmentFile` for the
+bare-metal path; the Docker path never uses one.
 
 The stack:
 

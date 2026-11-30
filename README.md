@@ -25,15 +25,19 @@ VoltLink is an original platform (comparable in scope to hosted telematics produ
 ## Quick start
 
 The single install guide is [docs/DOCKER_COMPOSE.md](docs/DOCKER_COMPOSE.md).
-The short version (pulls the published image, never builds — everything the
-stack needs is already inside the compose file, **no `.env` file**) is the
-same commands, marked so CI's compose acceptance also runs them:
+The short version (one file, no `.env`, pulls the published image, never
+builds) is these commands, marked so CI runs them too:
 
 <!-- run: quick-get-files -->
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Atvriders/voltlink/v1.1.2/docker-compose.yml -o docker-compose.yml
-curl -fsSL https://raw.githubusercontent.com/Atvriders/voltlink/v1.1.2/compose.production.yml -o compose.production.yml
+curl -fsSL https://raw.githubusercontent.com/Atvriders/voltlink/v1.2.0/docker-compose.yml -o docker-compose.yml
+```
+
+<!-- run: quick-set-url -->
+
+```bash
+sed -i 's|^  PUBLIC_URL: .*|  PUBLIC_URL: https://voltlink.example.com|' docker-compose.yml
 ```
 
 <!-- run: quick-up -->
@@ -48,18 +52,18 @@ docker compose up -d --wait
 docker compose logs web | grep 'first-run setup token' | tail -1 | awk '{print $NF}'
 ```
 
-Open http://localhost:3110/setup, paste the token and create the instance
-administrator. Enable demo mode on the Providers page to try every feature
-without a car. Building from source is a development overlay
+Edit `PUBLIC_URL` in the file first — it is the only required change. Open that
+URL (or http://localhost:3110 for a localhost trial), paste the setup token and
+create the instance administrator. Enable demo mode on the Providers page to try
+every feature without a car. Building from source is a development overlay
 (`docker-compose.build.yml`), never an install step.
 
-`docker compose up` pulls `ghcr.io/atvriders/voltlink` — the exact image the
-GitHub Actions CI pipeline builds, verifies and publishes (the compose file
-never builds anything; pin `VOLTLINK_IMAGE_DIGEST` to the CI-verified digest
-for immutable deployments). Requires Docker Compose v2.20+. The in-file
-defaults are local-trial quality (web on `127.0.0.1:3110`, published default
-secrets) — run the guarded rotation in the guide before exposing the stack to
-anything but localhost.
+Everything is in that one file, the three secrets included, so there is nothing
+else to download and no `.env` to leak. Replace the secrets before you put real
+data in (the file's SETTINGS block has a one-line recipe). Requires Docker
+Compose v2.24+. The file publishes `web` on `0.0.0.0:3110` for a tunnel
+connector on another machine; see the guide for the localhost-only and
+same-host-connector variants.
 
 ## The API
 
