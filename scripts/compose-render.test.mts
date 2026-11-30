@@ -24,24 +24,24 @@ describe('compose-render (C3)', () => {
   it('resolves anchors and merges: every role inherits the shared app environment', () => {
     const out = renderCompose([production], { env: {} });
     for (const role of ['migrate', 'web', 'worker', 'scheduler']) {
-      const svc = out.services[role];
+      const svc = out.services[role]!;
       expect(svc, role).toBeDefined();
       expect(svc.environment.NODE_ENV, role).toBe('production');
       expect(svc.environment.VL_QUEUE_PREFIX, role).toBe('voltlink');
       expect(svc.environment.REDIS_URL, role).toBe('redis://redis:6379');
     }
-    expect(out.services.web.environment.VL_ROLE).toBe('web');
+    expect(out.services.web!.environment.VL_ROLE).toBe('web');
   });
 
   it('renders the literal secrets and a matching DATABASE_URL', () => {
     const out = renderCompose([production], { env: {} });
-    const web = out.services.web.environment;
+    const web = out.services.web!.environment;
     expect(web.POSTGRES_PASSWORD).toMatch(/^[0-9a-f]{48}$/);
     expect(web.DATABASE_URL).toBe(
       `postgresql://voltlink:${web.POSTGRES_PASSWORD}@postgres:5432/voltlink`,
     );
-    expect(Buffer.from(web.VL_MASTER_KEY, 'base64')).toHaveLength(32);
-    expect(web.JWT_SECRET.length).toBeGreaterThanOrEqual(32);
+    expect(Buffer.from(web.VL_MASTER_KEY!, 'base64')).toHaveLength(32);
+    expect(web.JWT_SECRET!.length).toBeGreaterThanOrEqual(32);
     // The v1.1.x published defaults must never come back.
     expect(web.JWT_SECRET).not.toBe(
       'c4ed0b963a2d89dad3387e59110914f76b9b48dc02864964559a4eb37a277049',
@@ -54,13 +54,13 @@ describe('compose-render (C3)', () => {
       env: { PUBLIC_URL: 'https://evil.example.com', JWT_SECRET: 'x'.repeat(64) },
     });
     const without = renderCompose([production], { env: {} });
-    expect(withEnv.services.web.environment).toEqual(without.services.web.environment);
-    expect(without.services.web.environment.PUBLIC_URL).toBe('https://voltlink.example.com');
+    expect(withEnv.services.web!.environment).toEqual(without.services.web!.environment);
+    expect(without.services.web!.environment.PUBLIC_URL).toBe('https://voltlink.example.com');
   });
 
   it('ships the documented client-facing defaults', () => {
     const out = renderCompose([production], { env: {} });
-    const web = out.services.web.environment;
+    const web = out.services.web!.environment;
     expect(web.TRUST_PROXY).toBe('1');
     expect(web.VL_ALLOW_INSECURE_HTTP).toBe('false');
     expect(web.VL_WEBAUTHN_RP_ID).toBe('');
@@ -72,8 +72,8 @@ describe('compose-render (C3)', () => {
     const a = renderCompose([shim], { env: {} });
     const b = renderCompose([production], { env: {} });
     expect(Object.keys(a.services).sort()).toEqual(Object.keys(b.services).sort());
-    expect(a.services.web.environment).toEqual(b.services.web.environment);
-    expect(a.services.web.ports).toEqual(b.services.web.ports);
+    expect(a.services.web!.environment).toEqual(b.services.web!.environment);
+    expect(a.services.web!.ports).toEqual(b.services.web!.ports);
   });
 
   it('supports every interpolation form (overlays and fixtures still use it)', () => {
@@ -96,7 +96,7 @@ describe('compose-render (C3)', () => {
         env: { SET_ME: 'value', EMPTY_ME: '' },
         envFile: undefined,
       });
-      const e = out.services.probe.environment;
+      const e = out.services.probe!.environment;
       expect(e.UNUSED).toBe('def'); // unset -> default
       expect(e.SET).toBe('value'); // set -> value
       expect(e.EMPTY).toBe('def'); // empty -> default (compose semantics)
@@ -118,19 +118,19 @@ describe('compose-render (C3)', () => {
 
   it('merges multiple -f files: the build overlay swaps in a local build', () => {
     const out = renderCompose([production, buildOverlay], { env: {} });
-    expect(out.services.web.build).toBe('.');
-    expect(out.services.web.image).toBe('voltlink:local');
-    expect(out.services.web.environment.VL_ROLE).toBe('web');
-    expect(out.services.postgres.image).toBe('postgres:17-alpine');
+    expect(out.services.web!.build).toBe('.');
+    expect(out.services.web!.image).toBe('voltlink:local');
+    expect(out.services.web!.environment.VL_ROLE).toBe('web');
+    expect(out.services.postgres!.image).toBe('postgres:17-alpine');
   });
 
   it('merges the CI overlay: image swap plus the CI-only values as an override', () => {
     const out = renderCompose([production, ciOverlay], { env: {} });
-    expect(out.services.web.image).toBe('voltlink:ci');
-    expect(out.services.web.environment.PUBLIC_URL).toBe('http://localhost:3110');
-    expect(out.services.web.environment.TRUST_PROXY).toBe('false');
+    expect(out.services.web!.image).toBe('voltlink:ci');
+    expect(out.services.web!.environment.PUBLIC_URL).toBe('http://localhost:3110');
+    expect(out.services.web!.environment.TRUST_PROXY).toBe('false');
     // Untouched keys survive the overlay.
-    expect(out.services.web.environment.NODE_ENV).toBe('production');
+    expect(out.services.web!.environment.NODE_ENV).toBe('production');
   });
 
   it('every role carries every ENV_SPEC key', async () => {

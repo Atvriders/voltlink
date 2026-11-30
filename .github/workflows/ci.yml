@@ -606,7 +606,9 @@ jobs:
           set -e
           # -F: a stray env file or shell variable can never change a setting,
           # and the install path is one file — prove both from the text.
-          if grep -nF '${' docker-compose.yml; then
+          # Double quotes with an escaped dollar: single quotes around a
+          # literal ${ make shellcheck report SC2016 and actionlint fails.
+          if grep -nF "\${" docker-compose.yml; then
             echo "FAIL: docker-compose.yml interpolates a variable" >&2; exit 1
           fi
           test ! -e .env.example
@@ -651,8 +653,10 @@ jobs:
             read -r -a file_list <<< "$files"
             args=(); for f in "${file_list[@]}"; do args+=(-f "$f"); done
             pflag=(); [ -n "$profile" ] && pflag=(--profile "$profile")
+            # node, not jq: shellcheck reads the single-quoted jq program as
+            # an unexpanded expression (SC2016) and actionlint fails the job.
             docker compose "${args[@]}" "${pflag[@]}" config --format json \
-              | jq -r '"\(.name) \(.volumes|keys|join(","))"'
+              | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j.name, Object.keys(j.volumes||{}).sort().join(','));});"
           done | sort -u > /tmp/names.txt
           test "$(wc -l < /tmp/names.txt)" = "1"
           grep -qx 'voltlink pgdata' /tmp/names.txt
