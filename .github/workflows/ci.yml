@@ -55,11 +55,10 @@ jobs:
         run: npm run check:compose
       - name: Compose files parse (G-01)
         run: |
-          # No .env file is needed: every required value has a default inside
-          # the compose file, so config-only calls run against an empty env.
-          : > /tmp/empty.env
-          docker compose -f docker-compose.yml --env-file /tmp/empty.env config -q
-          docker compose -f compose.production.yml --env-file /tmp/empty.env config -q
+          # v1.2.0: the production file holds literal values, so a config-only
+          # call needs no env file at all — and there is none to write.
+          docker compose -f docker-compose.yml config -q
+          docker compose -f compose.production.yml config -q
       - name: Trivy ignore hygiene (I-TRIVY)
         run: npx tsx scripts/check-trivy-ignore.ts
       - name: Prisma client + migrations
@@ -373,7 +372,7 @@ jobs:
     # recreates the app roles from the unpublished GHCR image. The runner
     # copies docker-compose.ci.yml into compose-smoke (item 2b).
     env:
-      COMPOSE_FILE: compose.production.yml:docker-compose.ci.yml
+      COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       # The fresh-install step drives the browser with the repo's pinned
@@ -414,18 +413,15 @@ jobs:
           SMOKE_PASSWORD: smoke-password-12345
         run: |
           # Substitutions (printed by the runner): the compose files and the
-          # .env.example come from the checkout, and the CI overlay travels as
+          # docker-compose.yml comes from the checkout, and the CI overlay travels as
           # a COMPOSE_FILE exported for every block so the run boots the CI
           # image swap instead of pulling from GHCR (the guide stays bare
           # `docker compose` and needs no env file). The runner executes every
           # block under env -i (PATH, HOME, DOCKER_* only). NO database
           # tampering: a fresh volume is already a first-run instance (R2-27).
           node scripts/install-doc-run.mjs --workdir compose-smoke \
-            --compose-src "$PWD/compose.production.yml" \
-            --entry-src "$PWD/docker-compose.yml" \
-            --env-example-src "$PWD/.env.example" \
-            --ci-overlay docker-compose.ci.yml \
-            --skip env-lan,env-https,env-webauthn --until up
+            --file-src "$PWD/docker-compose.yml" \
+            --ci-overlay docker-compose.ci.yml --until up
       - name: Fresh-install web UI spec against the compose stack (TI-12, first-run)
         env:
           FRESH_E2E_EMAIL: smoke@example.invalid
@@ -492,7 +488,7 @@ jobs:
         # overlay is copied in because Compose resolves its ./tesla/... mounts
         # relative to the overlay's own directory.
         env:
-          COMPOSE_FILE: compose.production.yml:docker-compose.ci.yml:docker-compose.tesla-ci.yml
+          COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml:docker-compose.tesla-ci.yml
         run: |
           cd compose-smoke
           cp ../docker-compose.tesla-ci.yml docker-compose.tesla-ci.yml
@@ -572,105 +568,95 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - name: Every supported compose invocation parses and interpolates
+      - name: Every supported compose invocation parses (no env file exists)
         run: |
           set -e
-          # Config-only calls use the committed fixture env so the values stay
-          # deterministic; the in-file defaults are what make any of these
-          # succeed with an empty environment. The dev overlays are validated
-          # only as the entry-point chain documented in their headers.
-          docker compose -f compose.production.yml --env-file ci/compose.env config -q
-          docker compose -f compose.production.yml --env-file ci/compose.env --profile status config -q
-          docker compose -f compose.production.yml --env-file ci/compose.env --profile tesla config -q
-          docker compose -f docker-compose.yml --env-file ci/compose.env config -q
-          docker compose -f docker-compose.yml -f docker-compose.build.yml --env-file ci/compose.env config -q
-          docker compose -f docker-compose.yml -f docker-compose.build.yml -f docker-compose.dev.yml --env-file ci/compose.env config -q
-          docker compose -f compose.production.yml -f docker-compose.ci.yml --env-file ci/compose.env config -q
-          docker compose -f docker-compose.yml -f docker-compose.tunnel.yml --env-file ci/compose.env config -q
+          # v1.2.0: docker-compose.yml is the production file and holds literal
+          # values; compose.production.yml is the one-release shim that
+          # includes it. Nothing here needs an env file or a fixture.
+          docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose.yml --profile status config -q
+          docker compose -f docker-compose.yml --profile tesla config -q
+          docker compose -f compose.production.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.build.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.build.yml \
+            -f docker-compose.dev.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.ci.yml config -q
       - name: Renderer agrees with docker compose config (C3)
         run: |
           set -e
-          cp .env.example /tmp/cmp.env
-          printf 'POSTGRES_PASSWORD=ci-pg\nJWT_SECRET=%s\nVL_MASTER_KEY=%s\nPUBLIC_URL=https://voltlink.example.com\n' \
-            "$(openssl rand -hex 32)" "$(openssl rand -base64 32)" >> /tmp/cmp.env
           for spec in \
-            'compose.production.yml|' \
-            'compose.production.yml|status' \
-            'compose.production.yml|tesla' \
             'docker-compose.yml|' \
-            'docker-compose.yml docker-compose.tunnel.yml|' \
+            'docker-compose.yml|status' \
+            'docker-compose.yml|tesla' \
+            'compose.production.yml|' \
             'docker-compose.yml docker-compose.build.yml|' \
             'docker-compose.yml docker-compose.build.yml docker-compose.dev.yml|' \
-            'compose.production.yml docker-compose.ci.yml|'; do
+            'docker-compose.yml docker-compose.ci.yml|'; do
             files="${spec%%|*}"; profile="${spec#*|}"
             read -r -a file_list <<< "$files"
             args=(); for f in "${file_list[@]}"; do args+=(-f "$f"); done
             pflag=(); [ -n "$profile" ] && pflag=(--profile "$profile")
-            docker compose --env-file /tmp/cmp.env "${args[@]}" "${pflag[@]}" config --format json > /tmp/config.json
-            node scripts/compose-render.mjs --env-file /tmp/cmp.env "${file_list[@]}" "${pflag[@]}" > /tmp/render.json
+            docker compose "${args[@]}" "${pflag[@]}" config --format json > /tmp/config.json
+            node scripts/compose-render.mjs "${file_list[@]}" "${pflag[@]}" > /tmp/render.json
             node scripts/compare-compose-config.mjs /tmp/render.json /tmp/config.json
           done
-      - name: No-env defaults — config renders with an empty environment
+      - name: The production file has no interpolation and no side file
         run: |
           set -e
-          : > /tmp/empty.env
-          # -F: fixed strings — GNU grep treats ':\?' as an optional colon and
-          # would match every line, failing this step for the wrong reason.
-          if grep -nF ':?' compose.production.yml; then
-            echo "FAIL: a ':?' fail-fast interpolation remains" >&2; exit 1
+          # -F: a stray env file or shell variable can never change a setting,
+          # and the install path is one file — prove both from the text.
+          if grep -nF '${' docker-compose.yml; then
+            echo "FAIL: docker-compose.yml interpolates a variable" >&2; exit 1
           fi
-          docker compose -f compose.production.yml --env-file /tmp/empty.env config -q
-          docker compose -f compose.production.yml --env-file /tmp/empty.env config --format json > /tmp/noenv.json
-          node -e "const fs=require('fs');const j=JSON.parse(fs.readFileSync('/tmp/noenv.json','utf8'));const env=j.services.web.environment;const req=['JWT_SECRET','VL_MASTER_KEY','PUBLIC_URL','DATABASE_URL'];for(const k of req){const v=env[k];if(!v){console.error('FAIL: '+k+' empty or missing with no env file');process.exit(1);}console.log('ok: '+k+' rendered from defaults');}if(!env.DATABASE_URL.includes('0273562be8b07bd887cce80c59cc66e4')){console.error('FAIL: POSTGRES_PASSWORD default not applied');process.exit(1);}"
+          test ! -e .env.example
+          test ! -e ci/compose.env
+          test ! -e docker-compose.tunnel.yml
+          docker compose -f docker-compose.yml config --format json > /tmp/prod.json
+          node - <<'NODE'
+          const cfg = JSON.parse(require('fs').readFileSync('/tmp/prod.json', 'utf8'));
+          const fail = (m) => { console.error('FAIL: ' + m); process.exit(1); };
+          const web = cfg.services.web;
+          if (!web) fail('no web service');
+          const bindings = (web.ports ?? []).map((p) => `${p.host_ip}:${p.published}`);
+          if (bindings.length !== 1 || bindings[0] !== '0.0.0.0:3110')
+            fail(`web must publish 0.0.0.0:3110, got ${JSON.stringify(bindings)}`);
+          for (const role of ['web', 'worker', 'scheduler']) {
+            const env = cfg.services[role]?.environment ?? {};
+            if (env.TRUST_PROXY !== '1') fail(`${role} TRUST_PROXY=${JSON.stringify(env.TRUST_PROXY)}`);
+            if (!env.PUBLIC_URL) fail(`${role} has no PUBLIC_URL`);
+          }
+          const env = web.environment;
+          for (const k of ['POSTGRES_PASSWORD', 'JWT_SECRET', 'VL_MASTER_KEY']) {
+            if (!env[k]) fail(`${k} is not a literal in the file`);
+          }
+          if (!env.DATABASE_URL.includes(`voltlink:${env.POSTGRES_PASSWORD}@`))
+            fail('DATABASE_URL does not carry POSTGRES_PASSWORD');
+          if (Object.keys(cfg.volumes ?? {}).sort().join(',') !== 'pgdata')
+            fail(`expected only the pgdata volume, got ${Object.keys(cfg.volumes ?? {})}`);
+          console.log('ok: one file, literal secrets, 0.0.0.0:3110, TRUST_PROXY=1, no side file');
+          NODE
       - name: Project and volume names stay the same across every invocation
         run: |
           set -e
           for spec in \
-            'compose.production.yml|' \
-            'compose.production.yml|status' \
-            'compose.production.yml|tesla' \
             'docker-compose.yml|' \
-            'docker-compose.yml docker-compose.tunnel.yml|' \
+            'docker-compose.yml|status' \
+            'docker-compose.yml|tesla' \
+            'compose.production.yml|' \
             'docker-compose.yml docker-compose.build.yml|' \
             'docker-compose.yml docker-compose.build.yml docker-compose.dev.yml|' \
-            'compose.production.yml docker-compose.ci.yml|'; do
+            'docker-compose.yml docker-compose.ci.yml|'; do
             files="${spec%%|*}"; profile="${spec#*|}"
             read -r -a file_list <<< "$files"
             args=(); for f in "${file_list[@]}"; do args+=(-f "$f"); done
             pflag=(); [ -n "$profile" ] && pflag=(--profile "$profile")
-            docker compose --env-file ci/compose.env "${args[@]}" "${pflag[@]}" config --format json \
+            docker compose "${args[@]}" "${pflag[@]}" config --format json \
               | jq -r '"\(.name) \(.volumes|keys|join(","))"'
           done | sort -u > /tmp/names.txt
           test "$(wc -l < /tmp/names.txt)" = "1"
           grep -qx 'voltlink pgdata' /tmp/names.txt
           echo "ok: every invocation renders project voltlink + volume pgdata"
-      - name: Cloudflare Tunnel overlay keeps the proxy boundary honest
-        run: |
-          set -e
-          docker compose -f docker-compose.yml -f docker-compose.tunnel.yml \
-            --env-file ci/compose.env config --format json > /tmp/tunnel.json
-          node - <<'NODE'
-          const cfg = JSON.parse(require('fs').readFileSync('/tmp/tunnel.json', 'utf8'));
-          const fail = (m) => { console.error('FAIL: ' + m); process.exit(1); };
-          const svc = cfg.services;
-          for (const role of ['web', 'worker', 'scheduler']) {
-            const tp = svc[role]?.environment?.TRUST_PROXY;
-            // A hop count, never `true`: apps/api/src/core/env.ts refuses
-            // `true` at boot because a client could then choose its own address.
-            if (tp !== '1') fail(`${role} TRUST_PROXY=${JSON.stringify(tp)} (expected the hop count 1)`);
-            if (!svc[role].environment.PUBLIC_URL) fail(`${role} has no PUBLIC_URL`);
-          }
-          // The connector lives on another host, so the overlay must not
-          // pretend to add one, and it must not widen what is published: the
-          // bind address is an interpolation-time value that a merge cannot
-          // change (Compose concatenates `ports`, so an override here would
-          // publish the port twice).
-          if (svc.cloudflared) fail('the overlay adds a connector; it must only shape the app env');
-          const bindings = (svc.web.ports ?? []).map((p) => `${p.host_ip}:${p.published}`);
-          if (bindings.length !== 1 || bindings[0] !== '127.0.0.1:3110')
-            fail(`the overlay changed the web port binding: ${JSON.stringify(bindings)}`);
-          console.log('ok: tunnel overlay sets TRUST_PROXY=1 and leaves the port binding at 127.0.0.1');
-          NODE
       - name: actionlint
         run: |
           set -e
@@ -682,6 +668,7 @@ jobs:
           set -e
           npm run check:compose
           npm run check:docs
+          npm run check:addresses
           npm run check:token-extraction
           npx vitest run --project scripts
 
@@ -765,16 +752,14 @@ jobs:
       - name: Guide runner against the published digest (the GitHub Actions image proof)
         env:
           # I-V100: verify-published boots the exact digest, not the mutable
-          # version tag. The runner exports it as VOLTLINK_IMAGE_DIGEST for
-          # every block (printed) so the guide's blocks stay verbatim.
+          # version tag. The runner writes it as a printed overlay
+          # (docker-compose.digest.yml) so the guide's blocks stay verbatim and
+          # the production file keeps no interpolation.
           VOLTLINK_IMAGE_DIGEST: '@${{ needs.publish.outputs.digest }}'
         run: |
           node scripts/install-doc-run.mjs --workdir published-smoke \
-            --compose-src "$PWD/compose.production.yml" \
-            --entry-src "$PWD/docker-compose.yml" \
-            --env-example-src "$PWD/.env.example" \
-            --image-digest "$VOLTLINK_IMAGE_DIGEST" \
-            --skip env-lan,env-https,env-webauthn --until up
+            --file-src "$PWD/docker-compose.yml" \
+            --digest "@${{ needs.publish.outputs.digest }}" --until up
           cd published-smoke
           TOKEN=$(docker compose logs web 2>&1 | grep 'first-run setup token' | tail -1 | awk '{print $NF}')
           test -n "$TOKEN" || { echo 'no first-run token in web log'; exit 1; }
@@ -916,7 +901,7 @@ jobs:
           # Push the tag right after main's green run so the docs' release URL
           # is broken for as short a window as possible; this post-tag check
           # proves the URL now serves exactly what this checkout shipped.
-          URL="https://raw.githubusercontent.com/${{ github.repository }}/${GITHUB_REF_NAME}/compose.production.yml"
+          URL="https://raw.githubusercontent.com/${{ github.repository }}/${GITHUB_REF_NAME}/docker-compose.yml"
           # raw.githubusercontent.com can serve 404 for a minute or two right
           # after a tag push (CDN lag); retry ~2 minutes before failing.
           served=''
@@ -929,7 +914,7 @@ jobs:
             sleep 5
           done
           [ -n "$served" ] || { echo "::error::$URL did not serve a file within ~2 minutes"; exit 1; }
-          diff -q compose.production.yml /tmp/release-compose.yml
+          diff -q docker-compose.yml /tmp/release-compose.yml
           echo "ok: $URL serves the checkout file"
 
   upgrade-smoke:
@@ -960,61 +945,119 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - name: Boot v1.0.0's own compose file, create data, upgrade in place
+      - name: 'Upgrade case a: v1.1.2 with a .env, values carried into the file'
         run: |
           set -e
-          mkdir -p upgrade-smoke && cd upgrade-smoke
-          # 1) v1.0.0's OWN compose file, from its own tag.
-          git show v1.0.0:compose.production.yml > compose.production.yml
-          # 2) .env written per v1.0.0's docs (the same .env survives the upgrade).
+          mkdir -p upgrade-a && cd upgrade-a
+          # 1) v1.1.2's OWN compose file, from its own tag, with a .env exactly
+          #    as that release documented it.
+          git show v1.1.2:compose.production.yml > compose.production.yml
           umask 077
           SETUP_TOKEN=$(openssl rand -hex 24)
+          JWT=$(openssl rand -hex 32)
+          MK=$(openssl rand -base64 32)
+          PGP=$(openssl rand -hex 16)
           {
-            printf 'JWT_SECRET=%s\n' "$(openssl rand -hex 32)"
-            printf 'VL_MASTER_KEY=%s\n' "$(openssl rand -base64 32)"
-            printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 16)"
+            printf 'JWT_SECRET=%s\n' "$JWT"
+            printf 'VL_MASTER_KEY=%s\n' "$MK"
+            printf 'POSTGRES_PASSWORD=%s\n' "$PGP"
             printf 'PUBLIC_URL=http://127.0.0.1:3110\n'
             printf 'VL_ALLOW_INSECURE_HTTP=true\n'
             printf 'VL_SETUP_TOKEN=%s\n' "$SETUP_TOKEN"
           } > .env
-          VOLTLINK_IMAGE_TAG=v1.0.0 docker compose -p voltlink -f compose.production.yml up -d --wait
-          # 7b: measure BEFORE only after v1.0.0 has booted (its migrate role
-          # has applied its own migrations); measuring earlier was always empty.
-          BEFORE=$(docker compose -p voltlink -f compose.production.yml exec -T postgres psql -U voltlink -d voltlink -tAc "SELECT count(*) FROM _prisma_migrations")
-          echo "v1.0.0 migration rows: $BEFORE"
+          VOLTLINK_IMAGE_TAG=v1.1.2 docker compose -p voltlink-a -f compose.production.yml up -d --wait
+          BEFORE=$(docker compose -p voltlink-a -f compose.production.yml exec -T postgres \
+            psql -U voltlink -d voltlink -tAc "SELECT count(*) FROM _prisma_migrations")
           test "${BEFORE:-0}" -ge 1
-          # 3) data created by v1.0.0's OWN register path (7c): VL_SETUP_TOKEN
-          #    above makes /auth/register bootstrap the instance (user +
-          #    operator org + OWNER membership), demo connect and a command.
-          #    v1.0.0's demo provider returns 'accepted' with no confirmation
-          #    step, so this run alone allows that status; the post-upgrade run
-          #    below keeps the strict terminal check.
+          echo "v1.1.2 migration rows: $BEFORE"
+          # v1.1.2's demo provider returns 'accepted' with no confirmation step.
           SMOKE_ALLOW_ACCEPTED=1 SMOKE_SETUP_TOKEN="$SETUP_TOKEN" \
             SMOKE_EMAIL='upgrade@example.invalid' node ../scripts/smoke.mjs
-          # 4) replace the file with the new compose.production.yml, keep the
-          #    same .env and project, add the CI overlay to COMPOSE_FILE.
-          #    COMPOSE_FILE read from .env resolves inside the project
-          #    directory, so the overlay must sit next to compose.production.yml
-          #    ('../docker-compose.ci.yml' fails with 'stat
-          #    .../upgrade-smoke/docker-compose.ci.yml: no such file').
-          cp ../compose.production.yml compose.production.yml
-          cp ../docker-compose.ci.yml docker-compose.ci.yml
-          printf 'COMPOSE_FILE=compose.production.yml:docker-compose.ci.yml\n' >> .env
-          # The new compose adds the egress network, so Compose recreates the
-          # project networks. Unchanged services are only stop/started and keep
-          # the OLD network attachment, and migrate then cannot resolve
-          # postgres ('getaddrinfo EAI_AGAIN postgres'). --force-recreate puts
-          # every container on the new networks; data stays in the volume.
-          docker compose -p voltlink up -d --wait --force-recreate
-          # 5) same voltlink_pgdata volume, new migration rows, data + sign-in
-          #    survive.
-          AFTER=$(docker compose -p voltlink exec -T postgres psql -U voltlink -d voltlink -tAc "SELECT count(*) FROM _prisma_migrations")
-          test "$AFTER" -gt "${BEFORE:-0}"
+          # 2) The upgrade UPGRADING.md documents for case a: the same values,
+          #    moved out of .env and into the one file.
+          cp ../docker-compose.yml .
+          sed -i "s|^  PUBLIC_URL: .*|  PUBLIC_URL: http://127.0.0.1:3110|" docker-compose.yml
+          sed -i "s|^  VL_ALLOW_INSECURE_HTTP: .*|  VL_ALLOW_INSECURE_HTTP: 'true'|" docker-compose.yml
+          sed -i "s|^  VL_SETUP_TOKEN: .*|  VL_SETUP_TOKEN: '$SETUP_TOKEN'|" docker-compose.yml
+          sed -i "s|^  JWT_SECRET: .*|  JWT_SECRET: '$JWT'|" docker-compose.yml
+          sed -i "s|^  VL_MASTER_KEY: .*|  VL_MASTER_KEY: '$MK'|" docker-compose.yml
+          sed -i "s|^  POSTGRES_PASSWORD: .*|  POSTGRES_PASSWORD: '$PGP'|" docker-compose.yml
+          sed -i "s|^  DATABASE_URL: .*|  DATABASE_URL: 'postgresql://voltlink:$PGP@postgres:5432/voltlink'|" docker-compose.yml
+          # The old .env stays on disk on purpose: with no interpolation it can
+          # no longer change a setting, which is the point of v1.2.0. It only
+          # carries COMPOSE_FILE for the CI image swap.
+          cp ../docker-compose.ci.yml .
+          printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml\n' > .env
+          # Compose recreates the project networks on upgrade; unchanged
+          # services keep the old attachment unless they are recreated.
+          docker compose -p voltlink-a up -d --wait --force-recreate
+          AFTER=$(docker compose -p voltlink-a exec -T postgres \
+            psql -U voltlink -d voltlink -tAc "SELECT count(*) FROM _prisma_migrations")
+          test "$AFTER" -ge "${BEFORE:-0}"
           echo "migration rows: $BEFORE -> $AFTER"
-          docker volume inspect voltlink_pgdata >/dev/null
+          docker volume inspect voltlink-a_pgdata >/dev/null
           SMOKE_EMAIL='upgrade@example.invalid' SMOKE_PASSWORD='smoke-password-12345' \
             node ../scripts/smoke.mjs
-          docker compose -p voltlink down -v
+          docker compose -p voltlink-a down -v
+
+      - name: 'Upgrade case b: v1.1.2 on the published defaults, then rotation'
+        run: |
+          set -e
+          mkdir -p upgrade-b && cd upgrade-b
+          OLD_PG=0273562be8b07bd887cce80c59cc66e4
+          OLD_JWT=c4ed0b963a2d89dad3387e59110914f76b9b48dc02864964559a4eb37a277049
+          OLD_MK='7lJee8kLzmhXwiZ4unoDcNovLtdFe0kupkb3xXqTiRg='
+          git show v1.1.2:compose.production.yml > compose.production.yml
+          SETUP_TOKEN=$(openssl rand -hex 24)
+          # No secrets in the env: v1.1.2 runs on its own published defaults.
+          {
+            printf 'PUBLIC_URL=http://127.0.0.1:3110\n'
+            printf 'VL_ALLOW_INSECURE_HTTP=true\n'
+            printf 'VL_SETUP_TOKEN=%s\n' "$SETUP_TOKEN"
+          } > .env
+          VOLTLINK_IMAGE_TAG=v1.1.2 docker compose -p voltlink-b -f compose.production.yml up -d --wait
+          BEFORE=$(docker compose -p voltlink-b -f compose.production.yml exec -T postgres \
+            psql -U voltlink -d voltlink -tAc "SELECT count(*) FROM _prisma_migrations")
+          test "${BEFORE:-0}" -ge 1
+          SMOKE_ALLOW_ACCEPTED=1 SMOKE_SETUP_TOKEN="$SETUP_TOKEN" \
+            SMOKE_EMAIL='upgrade-b@example.invalid' node ../scripts/smoke.mjs
+          # The upgrade UPGRADING.md documents for case b: the new file carries
+          # the published values first, so the existing database still opens.
+          cp ../docker-compose.yml .
+          sed -i "s|^  PUBLIC_URL: .*|  PUBLIC_URL: http://127.0.0.1:3110|" docker-compose.yml
+          sed -i "s|^  VL_ALLOW_INSECURE_HTTP: .*|  VL_ALLOW_INSECURE_HTTP: 'true'|" docker-compose.yml
+          sed -i "s|^  VL_SETUP_TOKEN: .*|  VL_SETUP_TOKEN: '$SETUP_TOKEN'|" docker-compose.yml
+          sed -i "s|^  POSTGRES_PASSWORD: .*|  POSTGRES_PASSWORD: '$OLD_PG'|" docker-compose.yml
+          sed -i "s|^  DATABASE_URL: .*|  DATABASE_URL: 'postgresql://voltlink:$OLD_PG@postgres:5432/voltlink'|" docker-compose.yml
+          sed -i "s|^  JWT_SECRET: .*|  JWT_SECRET: '$OLD_JWT'|" docker-compose.yml
+          sed -i "s|^  VL_MASTER_KEY: .*|  VL_MASTER_KEY: '$OLD_MK'|" docker-compose.yml
+          cp ../docker-compose.ci.yml .
+          printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml\n' > .env
+          docker compose -p voltlink-b up -d --wait --force-recreate
+          # Then the rotation from §10 of the guide: ALTER ROLE with the current
+          # password, a new JWT secret, and a new master key version while the
+          # old one stays as v1 so sealed data still decrypts.
+          NEW_PG=$(openssl rand -hex 24)
+          NEW_JWT=$(openssl rand -hex 32)
+          NEW_MK=$(openssl rand -base64 32)
+          docker compose -p voltlink-b exec -T postgres psql -U voltlink -d voltlink \
+            -c "ALTER ROLE voltlink PASSWORD '$NEW_PG'"
+          sed -i "s|^  POSTGRES_PASSWORD: .*|  POSTGRES_PASSWORD: '$NEW_PG'|" docker-compose.yml
+          sed -i "s|^  DATABASE_URL: .*|  DATABASE_URL: 'postgresql://voltlink:$NEW_PG@postgres:5432/voltlink'|" docker-compose.yml
+          sed -i "s|^  JWT_SECRET: .*|  JWT_SECRET: '$NEW_JWT'|" docker-compose.yml
+          sed -i "s|^  VL_MASTER_KEYS: .*|  VL_MASTER_KEYS: 'v1:$OLD_MK'|" docker-compose.yml
+          sed -i "s|^  VL_MASTER_KEY: .*|  VL_MASTER_KEY: '$NEW_MK'|" docker-compose.yml
+          sed -i "s|^  VL_MASTER_KEY_VERSION: .*|  VL_MASTER_KEY_VERSION: '2'|" docker-compose.yml
+          docker compose -p voltlink-b up -d --wait --force-recreate
+          AFTER=$(docker compose -p voltlink-b exec -T postgres \
+            psql -U voltlink -d voltlink -tAc "SELECT count(*) FROM _prisma_migrations")
+          test "$AFTER" -ge "${BEFORE:-0}"
+          echo "migration rows: $BEFORE -> $AFTER (after rotation)"
+          # The data and a fresh sign-in survive the rotation; the old key stays
+          # in the ring, so values sealed under v1 still decrypt.
+          SMOKE_EMAIL='upgrade-b@example.invalid' SMOKE_PASSWORD='smoke-password-12345' \
+            node ../scripts/smoke.mjs
+          docker compose -p voltlink-b down -v
 
   promote:
     runs-on: ubuntu-latest

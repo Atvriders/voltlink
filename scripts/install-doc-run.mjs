@@ -3,30 +3,34 @@
 // (and the README quick-start subset) verbatim (C5). A block is a
 // `<!-- run: <name> -->` marker directly above a fenced ```bash block.
 // Each block runs under `env -i`, keeping only PATH, HOME and DOCKER_*.
-// Three substitutions are allowed, all printed:
-//   1. the `curl …/compose.production.yml -o compose.production.yml` line
-//      becomes `cp <--compose-src> compose.production.yml`;
-//   2. the `curl …/docker-compose.yml -o docker-compose.yml` line becomes
-//      `cp <--entry-src> docker-compose.yml`;
-//   3. the `.env.example` curl becomes `cp <--env-example-src> .env.example`.
-// `--ci-overlay` exports `COMPOSE_FILE=compose.production.yml:<overlay>` for
-// every block so the run boots the CI image swap instead of pulling from
-// GHCR (the guide stays bare `docker compose`), and copies the overlay into
-// the work directory (Compose resolves COMPOSE_FILE entries relative to cwd);
-// `--image-digest` exports `VOLTLINK_IMAGE_DIGEST` for the same reason. Both
-// are printed.
-// `--skip` drops named blocks (CI skips the non-localhost PUBLIC_URL cases).
-// `--also` runs the marked quick-start blocks of an extra doc (README).
 //
-// Usage: node scripts/install-doc-run.mjs --workdir <dir>
-//        [--guide docs/DOCKER_COMPOSE.md] [--compose-src <file>]
-//        [--entry-src <file>] [--env-example-src <file>]
-//        [--ci-overlay docker-compose.ci.yml] [--image-digest @sha256:…]
-//        [--also README.md] [--skip env-lan,env-https] [--only name]
+// v1.2.0 changed the flow to ONE file with every setting in it, so there is
+// exactly one substitution:
+//   the `curl …/docker-compose.yml -o docker-compose.yml` line becomes
+//   `cp <--file-src> docker-compose.yml`.
+// Everything else — including the guide's own `sed` that sets PUBLIC_URL — runs
+// verbatim. There are no hidden overrides: if the guide's edit step is wrong,
+// this runner fails.
+//
+// CI overrides travel as OVERLAYS, never as interpolation, and each is printed:
+//   --ci-overlay <file>  copied into the workdir and added to COMPOSE_FILE as
+//                        `docker-compose.yml:<overlay>` (the CI image swap);
+//   --digest @sha256:…   written to docker-compose.digest.yml, which pins every
+//                        app image to `ghcr.io/atvriders/voltlink@sha256:…`, and
+//                        added to COMPOSE_FILE the same way.
+//
+// `--skip` drops named blocks, `--only`/`--from`/`--until` select them,
+// `--also` runs the marked quick-start blocks of an extra doc (README), and
+// `--dry-run` prints the exact script of every selected block without running
+// anything (use it to check a guide edit before CI does).
+//
+// Usage: node scripts/install-doc-run.mjs --workdir <dir> [--file-src <file>]
+//        [--guide docs/DOCKER_COMPOSE.md] [--ci-overlay docker-compose.ci.yml]
+//        [--digest @sha256:…] [--also README.md] [--skip a,b] [--only name]
 //        [--from name] [--until name] [--dry-run]
 
 import { execSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
 function parseArgs(argv) {
@@ -36,11 +40,9 @@ function parseArgs(argv) {
     if (a === '--guide') out.guide = argv[++i];
     else if (a === '--also') out.also = argv[++i];
     else if (a === '--workdir') out.workdir = argv[++i];
-    else if (a === '--compose-src') out.composeSrc = argv[++i];
-    else if (a === '--entry-src') out.entrySrc = argv[++i];
-    else if (a === '--env-example-src') out.envExampleSrc = argv[++i];
+    else if (a === '--file-src') out.fileSrc = argv[++i];
     else if (a === '--ci-overlay') out.ciOverlay = argv[++i];
-    else if (a === '--image-digest') out.imageDigest = argv[++i];
+    else if (a === '--digest') out.digest = argv[++i];
     else if (a === '--only') out.only = argv[++i];
     else if (a === '--from') out.from = argv[++i];
     else if (a === '--until') out.until = argv[++i];
@@ -63,37 +65,44 @@ export function parseGuideBlocks(md) {
 
 export function substitute(block, opts) {
   let body = block;
-  if (opts.composeSrc) {
-    body = body.replace(
-      /curl -fsSL https:\/\/raw\.githubusercontent\.com\/Atvriders\/voltlink\/v[\d.]+\/compose\.production\.yml -o compose\.production\.yml/,
-      `cp ${opts.composeSrc} compose.production.yml`,
-    );
-  }
-  if (opts.entrySrc) {
+  if (opts.fileSrc) {
     body = body.replace(
       /curl -fsSL https:\/\/raw\.githubusercontent\.com\/Atvriders\/voltlink\/v[\d.]+\/docker-compose\.yml -o docker-compose\.yml/,
-      `cp ${opts.entrySrc} docker-compose.yml`,
+      `cp ${opts.fileSrc} docker-compose.yml`,
     );
-  }
-  if (opts.envExampleSrc) {
-    body = body.replace(
-      /curl -fsSL https:\/\/raw\.githubusercontent\.com\/Atvriders\/voltlink\/v[\d.]+\/\.env\.example -o \.env\.example/,
-      `cp ${opts.envExampleSrc} .env.example`,
-    );
-  }
-  // In CI mode (any checkout source given) a surviving download URL would
-  // fetch a tag that may not exist yet — the v1.1.1 404 that killed the image
-  // job. Fail the run instead of letting curl do it.
-  if (opts.composeSrc || opts.entrySrc || opts.envExampleSrc) {
+    // A surviving download URL would fetch a tag that may not exist yet — the
+    // v1.1.1 404 that killed the image job. Fail instead of letting curl try.
     const left = body.match(/https:\/\/raw\.githubusercontent\.com\/\S+/);
     if (left) throw new Error(`unsubstituted download URL remains: ${left[0]}`);
   }
   return body;
 }
 
+/** The compose-file chain every block runs with, in order. */
+export function composeFileChain(opts) {
+  const chain = ['docker-compose.yml'];
+  if (opts.ciOverlay) chain.push(opts.ciOverlay);
+  if (opts.digest) chain.push('docker-compose.digest.yml');
+  return chain;
+}
+
+/** The digest pin as an overlay — the only way CI may change an image ref. */
+export function digestOverlay(digest) {
+  const image = `ghcr.io/atvriders/voltlink${digest}`;
+  const roles = ['migrate', 'web', 'worker', 'scheduler', 'status'];
+  const lines = [
+    '# Generated by install-doc-run.mjs: pin every app image to the',
+    '# exact digest the CI pipeline published (I-V100). Not part of the install',
+    '# path.',
+    'services:',
+  ];
+  for (const role of roles) lines.push(`  ${role}:`, `    image: ${image}`);
+  return lines.join('\n') + '\n';
+}
+
 // The environment each block runs in: env -i keeps PATH, HOME and DOCKER_*;
-// the CI overlay and the digest pin travel through the environment so the
-// guide needs no COMPOSE_FILE line and no env file.
+// the overlays travel through COMPOSE_FILE so the guide stays bare
+// `docker compose` with no env file.
 export function buildKeptEnv(opts, processEnv) {
   const kept = { PATH: processEnv.PATH, HOME: processEnv.HOME };
   const dockerKeys = [];
@@ -103,11 +112,8 @@ export function buildKeptEnv(opts, processEnv) {
       dockerKeys.push(k);
     }
   }
-  if (opts.ciOverlay) {
-    kept.COMPOSE_FILE = `compose.production.yml:${opts.ciOverlay}`;
-  }
-  if (opts.imageDigest) {
-    kept.VOLTLINK_IMAGE_DIGEST = opts.imageDigest;
+  if (opts.ciOverlay || opts.digest) {
+    kept.COMPOSE_FILE = composeFileChain(opts).join(':');
   }
   return { kept, dockerKeys };
 }
@@ -128,13 +134,18 @@ const main = () => {
     : [];
   const all = [...blocks, ...extra];
   if (opts.workdir) mkdirSync(opts.workdir, { recursive: true });
-  // The blocks run with cwd = workdir and
-  // COMPOSE_FILE=compose.production.yml:<overlay>; Compose resolves every
-  // COMPOSE_FILE entry relative to cwd, so the overlay must be copied in.
+  // Blocks run with cwd = workdir and COMPOSE_FILE=<chain>; Compose resolves
+  // every COMPOSE_FILE entry relative to cwd, so each overlay is copied in and
+  // printed — nothing an operator could not reproduce by hand.
   if (opts.ciOverlay) {
     const dest = join(opts.workdir ?? '.', basename(opts.ciOverlay));
     copyFileSync(resolve(opts.ciOverlay), dest);
-    console.log(`substitution: ${opts.ciOverlay} -> ${dest}`);
+    console.log(`overlay: ${opts.ciOverlay} -> ${dest}`);
+  }
+  if (opts.digest) {
+    const dest = join(opts.workdir ?? '.', 'docker-compose.digest.yml');
+    writeFileSync(dest, digestOverlay(opts.digest));
+    console.log(`overlay: digest pin ${opts.digest} -> ${dest}`);
   }
   const skip = new Set(opts.skip ?? []);
   const runFrom = opts.from ? all.findIndex((b) => b.name === opts.from) : 0;
@@ -153,9 +164,8 @@ const main = () => {
   }
   const { kept, dockerKeys } = buildKeptEnv(opts, process.env);
   console.log(
-    `env -i kept: PATH, HOME${dockerKeys.length ? `, ${dockerKeys.join(', ')}` : ''}${
-      opts.ciOverlay ? `, COMPOSE_FILE=compose.production.yml:${opts.ciOverlay}` : ''
-    }${opts.imageDigest ? `, VOLTLINK_IMAGE_DIGEST=${opts.imageDigest}` : ''}`,
+    `env -i kept: PATH, HOME${dockerKeys.length ? `, ${dockerKeys.join(', ')}` : ''}` +
+      (kept.COMPOSE_FILE ? `, COMPOSE_FILE=${kept.COMPOSE_FILE}` : ''),
   );
   if (skip.size > 0) console.log(`skipped blocks: ${[...skip].join(', ')}`);
   for (const block of all.slice(runFrom, runUntil)) {
