@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { assertDemoClockEnv } from './demoClock';
 import { validateKeyRing } from './keyring';
 import { looksLikePlaceholder } from './placeholder';
+import { publishedDefaultsInUse } from './publishedDefaults';
 import { ENV_SPEC } from './env-spec';
 
 function requireSecret(name: string, minLen: number): string {
@@ -144,7 +145,7 @@ export const env = {
  * Parse TRUST_PROXY. `true` lets a client choose its own X-Forwarded-For and
  * defeats every per-IP limit, so it makes the web role refuse to start. The
  * accepted values are false (default, also empty or 0), a hop count, or a
- * comma list of proxy addresses/CIDRs (e.g. `loopback,172.16.0.0/12`).
+ * comma list of proxy addresses/CIDRs (e.g. `loopback,192.0.2.0/24`).
  */
 export function parseTrustProxy(value: string): number | string[] | false {
   const v = value.trim();
@@ -212,6 +213,31 @@ export function validateEnv() {
       throw new Error(
         'PUBLIC_URL must be an https:// URL in production, or set VL_ALLOW_INSECURE_HTTP=true for a plain-HTTP LAN deployment (passkeys and web push stay unavailable there).',
       );
+    }
+    // The v1.1.x compose defaults are published values, not secrets. They are
+    // acceptable on a localhost trial and nowhere else: anyone holding a
+    // database dump could decrypt the sealed provider tokens and TOTP secrets
+    // with the published master key. Fail loudly and name the fix.
+    if (!['localhost', '127.0.0.1', '::1'].includes(publicHost)) {
+      const dbPassword = (() => {
+        try {
+          return decodeURIComponent(new URL(env.DATABASE_URL).password) || undefined;
+        } catch {
+          return undefined;
+        }
+      })();
+      const inUse = publishedDefaultsInUse({
+        POSTGRES_PASSWORD: dbPassword,
+        JWT_SECRET: process.env.JWT_SECRET,
+        VL_MASTER_KEY: process.env.VL_MASTER_KEY,
+      });
+      if (inUse.length > 0) {
+        throw new Error(
+          `refusing to serve the published v1.1.x default secret(s) ${inUse.join(', ')} while PUBLIC_URL is not localhost. ` +
+            'Replace them in docker-compose.yml (docs/DOCKER_COMPOSE.md section 10). ' +
+            'Those values are public: anyone with a database dump could decrypt stored provider tokens and TOTP secrets.',
+        );
+      }
     }
   }
   const host = publicHost;

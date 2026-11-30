@@ -217,6 +217,67 @@ describe('A-TOKENLOG mail console default', () => {
       }
     }
   });
+
+  // The v1.1.x compose defaults are published values. Serving them off a
+  // localhost trial means anyone with a database dump can decrypt the sealed
+  // provider tokens and TOTP secrets, so the boot has to fail and name the
+  // rotation command. Removing that check makes this test fail.
+  it('production boot refuses the published default secrets off-localhost', async () => {
+    vi.resetModules();
+    const saved = {
+      NODE_ENV: process.env.NODE_ENV,
+      JWT_SECRET: process.env.JWT_SECRET,
+      VL_MASTER_KEY: process.env.VL_MASTER_KEY,
+      PUBLIC_URL: process.env.PUBLIC_URL,
+      MAIL_TO_CONSOLE: process.env.MAIL_TO_CONSOLE,
+      SMTP_URL: process.env.SMTP_URL,
+    };
+    try {
+      process.env.NODE_ENV = 'production';
+      process.env.JWT_SECRET = 'c4ed0b963a2d89dad3387e59110914f76b9b48dc02864964559a4eb37a277049';
+      process.env.VL_MASTER_KEY = '7lJee8kLzmhXwiZ4unoDcNovLtdFe0kupkb3xXqTiRg=';
+      process.env.PUBLIC_URL = 'https://voltlink.example.com';
+      process.env.MAIL_TO_CONSOLE = 'false';
+      process.env.SMTP_URL = '';
+      const { validateEnv } = await import('../src/core/env');
+      expect(() => validateEnv()).toThrow(/published v1.1.x default secret/);
+      expect(() => validateEnv()).toThrow(/docker-compose\.yml/);
+    } finally {
+      vi.resetModules();
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  it('allows the published defaults on a localhost trial', async () => {
+    vi.resetModules();
+    const saved = {
+      NODE_ENV: process.env.NODE_ENV,
+      JWT_SECRET: process.env.JWT_SECRET,
+      VL_MASTER_KEY: process.env.VL_MASTER_KEY,
+      PUBLIC_URL: process.env.PUBLIC_URL,
+      MAIL_TO_CONSOLE: process.env.MAIL_TO_CONSOLE,
+      SMTP_URL: process.env.SMTP_URL,
+    };
+    try {
+      process.env.NODE_ENV = 'production';
+      process.env.JWT_SECRET = 'c4ed0b963a2d89dad3387e59110914f76b9b48dc02864964559a4eb37a277049';
+      process.env.VL_MASTER_KEY = '7lJee8kLzmhXwiZ4unoDcNovLtdFe0kupkb3xXqTiRg=';
+      process.env.PUBLIC_URL = 'http://localhost:3110';
+      process.env.MAIL_TO_CONSOLE = 'false';
+      process.env.SMTP_URL = '';
+      const { validateEnv } = await import('../src/core/env');
+      expect(() => validateEnv()).not.toThrow();
+    } finally {
+      vi.resetModules();
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
 });
 
 describe('N-CHANSECRETS webhook url', () => {
