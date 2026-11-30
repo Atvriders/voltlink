@@ -18,8 +18,11 @@ const RFC1918 =
   /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b/;
 const HOST_PATH = /(?:\/home\/|kasm|voltlink-handoff)/;
 
-// Files where a private range is the subject matter, not a leak.
+// Files where a private range is the subject matter, not a leak. This file is
+// on both lists because the RULES themselves have to spell out what they
+// forbid; everything it says is the rule, not a leak.
 const ALLOW_PRIVATE = [
+  /^scripts\/check-addresses\.ts$/,
   /^apps\/api\/src\/net\//,
   /^apps\/api\/test\//,
   /^apps\/api\/src\/.*\.test\.ts$/,
@@ -28,7 +31,7 @@ const ALLOW_PRIVATE = [
   /^docs\/KNOWN_LIMITATIONS\.md$/,
 ];
 // The handoff folder is never part of the product, in any file.
-const ALLOW_HOST_PATH: RegExp[] = [];
+const ALLOW_HOST_PATH: RegExp[] = [/^scripts\/check-addresses\.ts$/];
 
 const tracked = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' })
   .split('\0')
