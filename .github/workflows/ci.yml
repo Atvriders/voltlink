@@ -407,7 +407,7 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
           trivyignores: .trivyignore.yaml
-      - name: Guide runner — get files, create .env, start (docs word for word)
+      - name: Guide runner — get the file, set PUBLIC_URL, start (docs word for word)
         env:
           SMOKE_EMAIL: smoke@example.invalid
           SMOKE_PASSWORD: smoke-password-12345

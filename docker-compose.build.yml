@@ -7,10 +7,6 @@
 # The built image is tagged voltlink:local and pull_policy: build keeps
 # `up --build` from ever pulling the published image for these roles.
 services:
-  secrets:
-    build: .
-    image: voltlink:local
-    pull_policy: build
   migrate:
     build: .
     image: voltlink:local

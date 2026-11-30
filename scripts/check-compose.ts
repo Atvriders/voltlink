@@ -379,7 +379,19 @@ function checkShim(src: string): void {
   if (!/^name: voltlink$/m.test(src)) fail(`${SHIM_FILE}: must declare 'name: voltlink'.`);
 }
 
-function checkOverlay(file: string, src: string): void {
+function checkOverlay(file: string, src: string, known: Set<string>): void {
+  // An overlay that *adds* a service is how the reverted secrets volume came
+  // back: docker-compose.ci.yml still declared `secrets` after the production
+  // file stopped defining it, and the CI stack ran a container whose role no
+  // longer existed. Overlays override; they do not extend.
+  const declared = [...src.matchAll(/^ {2}([a-z][a-z0-9-]*):\s*$/gm)].map((m) => m[1]!);
+  for (const name of declared) {
+    if (!known.has(name)) {
+      fail(
+        `${file}: defines service '${name}', which the production file does not — overlays override, never add.`,
+      );
+    }
+  }
   if (/^\s{4}build:/m.test(src) && !file.includes('build')) {
     fail(`${file}: introduces 'build:' outside the build overlay.`);
   }
@@ -412,8 +424,9 @@ async function main(): Promise<void> {
   const missing = [...ENV_KEYS].filter((k) => !injected.has(k) && !model.appEnv.has(k));
   if (missing.length) fail(`${INSTALL_FILE}: app environment is missing: ${missing.join(', ')}`);
 
+  const knownServices = new Set(model.services.keys());
   for (const overlay of OVERLAYS) {
-    if (existsSync(overlay)) checkOverlay(overlay, readFileSync(overlay, 'utf8'));
+    if (existsSync(overlay)) checkOverlay(overlay, readFileSync(overlay, 'utf8'), knownServices);
   }
 
   if (errors.length) {

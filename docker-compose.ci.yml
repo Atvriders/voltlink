@@ -4,9 +4,6 @@
 # production file lives HERE — the base file has no interpolation, so nothing
 # can be overridden by a stray .env or shell variable.
 services:
-  secrets:
-    image: voltlink:ci
-    pull_policy: never
   migrate:
     image: voltlink:ci
     pull_policy: never
