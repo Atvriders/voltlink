@@ -1,38 +1,307 @@
-# VoltLink Docker Compose entry point. This file INCLUDES the canonical
-# pull-only stack so `docker compose up -d` works the way every doc describes,
-# with exactly one service definition (Compose v2.20 or newer required; the
-# install guide states this minimum). It never builds anything.
+# VoltLink — the production Compose file. This one file is the whole stack:
+# it pulls the published image, never builds, and needs no .env.
 #
-# It deliberately holds no service definitions of its own: the authoritative
-# stack (images, environment, networks, volumes, healthchecks) lives in
-# compose.production.yml, which this file includes — one definition, no drift.
-# Download BOTH files from the same release tag, then:
+#   docker compose up -d --wait
 #
-#   docker compose pull          # ghcr.io/atvriders/voltlink:<release tag>
-#   docker compose up -d --wait  # boots everything below and waits for health
+# The three secrets are in the SETTINGS block below, so a download works with
+# one command. They are shared by every install: replace them before you put
+# real data in (the block says how). There is no variable interpolation in
+# this file on purpose: a stray .env or shell variable can never silently
+# change a setting. Edit the values below directly.
 #
-# What `up` starts (project 'voltlink', image
-# ghcr.io/atvriders/voltlink:${VOLTLINK_IMAGE_TAG:-v1.1.2}):
-#
-#   migrate    one-shot: applies migrations under an advisory lock, exits 0
-#   postgres   postgres:17-alpine — volume pgdata, the only persistent state
-#   redis      redis:7-alpine — queue and cache
-#   web        API + built SPA — http://127.0.0.1:3110
-#   worker     background jobs (commands, telemetry)
-#   scheduler  scheduled jobs (token refresh, automations)
-#
-# Optional profiles: `--profile status` adds the public status role on
-# http://127.0.0.1:3001; `--profile tesla` adds the Tesla Fleet API proxy.
-#
-# Everything a user runs pulls ghcr.io/atvriders/voltlink at the release
-# version. Building from source is a separate overlay: see
-# docker-compose.build.yml.
+# Behind a Cloudflare Tunnel whose cloudflared runs on ANOTHER machine: set
+# PUBLIC_URL to the tunnel's public hostname, leave TRUST_PROXY at 1 (one
+# proxy hop), and point the tunnel's public hostname at this host's LAN
+# address, service type HTTP, e.g. http://192.0.2.10:3110. Full walkthrough:
+# docs/DOCKER_COMPOSE.md.
 
-# The project name is set HERE, not in the included file: Compose does not
-# take the project name from an include, and a folder that is not named
-# voltlink would otherwise start a new project with an empty <folder>_pgdata
-# volume. Both entry points resolve to project 'voltlink'.
 name: voltlink
 
-include:
-  - compose.production.yml
+# ─────────────────────────────────────────────────────────────────────────────
+# SETTINGS — the values you may want to change. Short comment on each.
+# ─────────────────────────────────────────────────────────────────────────────
+x-voltlink-environment: &app_env
+  NODE_ENV: production
+  PORT: '3000'
+  HOST: 0.0.0.0
+  STATUS_PORT: '3001'
+  LOG_LEVEL: info
+
+  # The address people reach this install on. REQUIRED: set it to your public
+  # hostname. Everything absolute (links, cookies, WebAuthn, provider
+  # callbacks) is derived from it. Keep the placeholder and the app will
+  # serve broken links — it is a placeholder, not a hostname.
+  PUBLIC_URL: https://voltlink.example.com
+  # One proxy hop sets X-Forwarded-For/X-Forwarded-Proto (the tunnel
+  # connector). A hop count is required: the literal `true` would let any
+  # client choose its own address and the web role refuses to boot with it.
+  # Prefer the connector's address or CIDR list when you know it, e.g.
+  # `192.0.2.10` or `198.51.100.0/24`; and firewall port 3110 to it.
+  TRUST_PROXY: '1'
+  # Only for a localhost-only trial on plain HTTP (passkeys and web push stay
+  # unavailable). Leave false for a tunnel: its public URL is https.
+  VL_ALLOW_INSECURE_HTTP: 'false'
+  # Empty = follow PUBLIC_URL's host. Set only for a WebAuthn parent domain.
+  VL_WEBAUTHN_RP_ID: ''
+  # Extra origins the SPA may connect to (comma-separated), usually empty.
+  VL_CSP_CONNECT_ORIGINS: ''
+
+  # Session lifetime (seconds) and the step-up window for sensitive actions.
+  JWT_EXPIRES_SEC: '1209600'
+  VL_STEPUP_WINDOW_SEC: '300'
+  # Per-IP request budget per minute.
+  VL_RATE_LIMIT_PER_MIN: '900'
+  VL_QUEUE_PREFIX: voltlink
+  REDIS_URL: redis://redis:6379
+  VL_POLLER_ENABLED: 'true'
+  VL_TOTP_ISSUER: VoltLink
+  VL_WEBAUTHN_RP_NAME: VoltLink
+
+  # Mail. Without SMTP_URL transactional mail is suppressed (and its links are
+  # never logged); MAIL_TO_CONSOLE is refused in production.
+  SMTP_URL: ''
+  MAIL_FROM: VoltLink <no-reply@voltlink.local>
+  MAIL_TO_CONSOLE: 'false'
+
+  # Tesla Fleet API (see docs/TESLA_SETUP.md). Empty = not configured.
+  TESLA_CLIENT_ID: ''
+  TESLA_CLIENT_SECRET: ''
+  TESLA_REDIRECT_URI: ''
+  TESLA_BASE_URL: https://fleet-api.prd.na.vn.cloud.tesla.com
+  TESLA_TOKEN_URL: https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token
+  TESLA_AUTHORIZE_URL: https://auth.tesla.com/oauth2/v3/authorize
+  TESLA_DEFAULT_AUDIENCE: https://fleet-api.prd.na.vn.cloud.tesla.com
+  TESLA_FLEET_BASE_NA: https://fleet-api.prd.na.vn.cloud.tesla.com
+  TESLA_FLEET_BASE_EU: https://fleet-api.prd.eu.vn.cloud.tesla.com
+  TESLA_PARTNER_DOMAIN: ''
+  TESLA_PUBLIC_KEY_FILE: /run/voltlink/tesla/public-key.pem
+  TESLA_COMMAND_PROXY_URL: ''
+  TESLA_ALLOW_TEST_ENDPOINTS: 'false'
+  TESLA_DAILY_BUDGET_USD: ''
+
+  # Tessie (third-party provider). Empty = disabled.
+  TESSIE_API_KEY: ''
+  TESSIE_BASE_URL: https://api.tessie.com
+
+  # Web push (VAPID). Empty = push disabled.
+  VAPID_PUBLIC_KEY: ''
+  VAPID_PRIVATE_KEY: ''
+  VAPID_SUBJECT: ''
+  VL_PUSH_SERVICE_HOSTS: ''
+
+  # Map and geocoder providers. The demo basemap needs no network.
+  VL_MAP_MODE: demo
+  VL_MAP_STYLE_URL: ''
+  VL_MAP_PMTILES_URL: ''
+  VL_MAP_ASSETS_URL: ''
+  VL_MAP_ATTRIBUTION: ''
+  VL_MAP_TILES_DIR: ''
+  VL_GEOCODER: 'off'
+  VL_GEOCODER_URL: ''
+
+  # Owner-controlled outbound allowlist for webhooks, e.g.
+  # `127.0.0.1/32:8080,192.0.2.0/24`. Empty = nothing outbound is allowed.
+  VL_OUTBOUND_ALLOW: ''
+  VL_DEMO_DEFAULT_ENABLED: 'false'
+  VL_DEV_ECHO_TOKENS: 'false'
+  # Test-only: a frozen clock. Always empty in a real install.
+  VL_TEST_FROZEN_NOW: ''
+
+  # ─── Secrets ────────────────────────────────────────────────────────────
+  # These three ship in this file so a download works with one command. They
+  # are therefore the SAME on every install: replace them with your own before
+  # you put real data in, and keep a copy — the master key is the only thing
+  # that can decrypt the stored provider tokens and TOTP secrets.
+  #   curl -s https://raw.githubusercontent.com/Atvriders/voltlink/v1.2.0/docker-compose.yml \
+  #     | sed -e "s|^  JWT_SECRET: .*|  JWT_SECRET: '$(openssl rand -hex 32)'|" \
+  #           -e "s|^  VL_MASTER_KEY: .*|  VL_MASTER_KEY: '$(openssl rand -base64 32)'|" \
+  #           -e "s|^  POSTGRES_PASSWORD: .*|  POSTGRES_PASSWORD: '$(openssl rand -hex 24)'|" \
+  #           -e "s|^  DATABASE_URL: .*|  DATABASE_URL: 'postgresql://voltlink:YOUR-PASSWORD@postgres:5432/voltlink'|" \
+  #     > docker-compose.yml      (then put the same password in DATABASE_URL)
+  POSTGRES_PASSWORD: '34049cde44baaf9b32d03fb3451a074d5296e1c1b4d53494'
+  DATABASE_URL: 'postgresql://voltlink:34049cde44baaf9b32d03fb3451a074d5296e1c1b4d53494@postgres:5432/voltlink'
+  JWT_SECRET: '16b1a24949f59ffa8c4cbab4f1e8b139bf49fdcfe12c0decb4a2d01ae4ebd755'
+  VL_MASTER_KEY: 'dGVyHf+zCuu/LPxgyDKn5tE5fbvDnVKDoKG850Mm3IA='
+  VL_MASTER_KEYS: ''
+  VL_MASTER_KEY_VERSION: '1'
+
+  # Filled in by the roles at run time; never set them here.
+  VL_SETUP_TOKEN: ''
+  VL_ROLE: ''
+  # A local CA (the Tesla proxy's) when one is in use.
+  NODE_EXTRA_CA_CERTS: ''
+  # An external database instead of the bundled one; the password file wins.
+  VOLTLINK_DATABASE_URL: ''
+
+x-voltlink-common: &voltlink
+  image: ghcr.io/atvriders/voltlink:v1.2.0
+  restart: unless-stopped
+  pull_policy: always
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp
+  security_opt:
+    - no-new-privileges:true
+  # No volumes and no depends_on here: Compose CONCATENATES those lists when a
+  # service also declares them, so every role below states its own.
+
+x-healthcheck: &healthcheck
+  test: ['CMD', '/usr/local/bin/voltlink-healthcheck']
+  interval: 30s
+  timeout: 5s
+  retries: 3
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: voltlink
+      POSTGRES_DB: voltlink
+      # Same value as POSTGRES_PASSWORD in the settings block above.
+      POSTGRES_PASSWORD: '34049cde44baaf9b32d03fb3451a074d5296e1c1b4d53494'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [internal]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U voltlink -d voltlink']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    networks: [internal]
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    <<: *voltlink
+    restart: 'no'
+    environment:
+      <<: *app_env
+      VL_ROLE: migrate
+    networks: [internal]
+    healthcheck:
+      <<: *healthcheck
+      start_period: 10s
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    <<: *voltlink
+    environment:
+      <<: *app_env
+      VL_ROLE: web
+    networks: [internal, egress]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      # Published on all interfaces so a connector on another machine can
+      # reach it. Firewall 3110 to that machine; for a localhost-only trial
+      # use '127.0.0.1:3110:3000'.
+      - '0.0.0.0:3110:3000'
+    healthcheck:
+      <<: *healthcheck
+      start_period: 60s
+
+  worker:
+    <<: *voltlink
+    environment:
+      <<: *app_env
+      VL_ROLE: worker
+    networks: [internal, egress]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *healthcheck
+      start_period: 30s
+
+  scheduler:
+    <<: *voltlink
+    environment:
+      <<: *app_env
+      VL_ROLE: scheduler
+    networks: [internal, egress]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *healthcheck
+      start_period: 30s
+
+  # Optional: a public status page on its own port. `--profile status`.
+  status:
+    <<: *voltlink
+    profiles: ['status']
+    environment:
+      <<: *app_env
+      VL_ROLE: status
+    # NOT internal-only: Docker does not publish a port for a container
+    # attached only to an `internal: true` network (the binding is recorded
+    # and silently left unapplied). The status role is public and reaches
+    # providers for its own checks, so it joins egress; backend traffic stays
+    # on `internal`.
+    networks: [internal, egress]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      # Host side only. Use '0.0.0.0:3001:3001' behind a tunnel.
+      - '127.0.0.1:3001:3001'
+    healthcheck:
+      <<: *healthcheck
+      start_period: 60s
+
+  # Optional: the Tesla Fleet API command proxy. `--profile tesla`.
+  tesla-proxy:
+    image: tesla/vehicle-command:0.4.1
+    profiles: ['tesla']
+    restart: unless-stopped
+    environment:
+      TESLA_HTTP_PROXY_TLS_CERT: /config/tls-cert.pem
+      TESLA_HTTP_PROXY_TLS_KEY: /config/tls-key.pem
+      TESLA_HTTP_PROXY_HOST: 0.0.0.0
+      TESLA_HTTP_PROXY_PORT: '4443'
+      TESLA_HTTP_PROXY_TIMEOUT: 20s
+      TESLA_KEY_FILE: /keys/fleet-key.pem
+    volumes:
+      - ./tesla/proxy-tls:/config:ro
+      - ./tesla/keys/fleet-key.pem:/keys/fleet-key.pem:ro
+    security_opt: ['no-new-privileges:true']
+    read_only: true
+    networks: [egress]
+
+networks:
+  # Backend network: only postgres, redis and the app roles. No route out.
+  internal:
+    internal: true
+  # Egress network: app roles that reach the internet (providers, push, maps)
+  # and the Tesla proxy share this network.
+  egress:
+
+volumes:
+  # The database — the only volume. Back it up (see docs/BACKUP_RESTORE.md).
+  pgdata:

@@ -2,14 +2,14 @@
 # touches is BUILT LOCALLY (use with docker-compose.build.yml), and there is
 # NO live reload: after `npm run build` the freshly built web bundle is mounted
 # read-only where the image reads it. It must never be part of an install path.
-# Use it only as this chain, on top of the entry point:
+# Use it only as this chain, on top of the production file:
 #
 #   docker compose -f docker-compose.yml -f docker-compose.build.yml \
 #     -f docker-compose.dev.yml up web
 #
-# It publishes no ports of its own: web's mapping comes from the canonical
-# file, and a duplicate mapping here would conflict when VOLTLINK_BIND_ADDRESS
-# is not 127.0.0.1.
+# It publishes no ports of its own: web's mapping comes from the production
+# file, and a duplicate mapping here would conflict (Compose concatenates
+# `ports` across files).
 services:
   web:
     environment:

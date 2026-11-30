@@ -2,11 +2,15 @@
 # guide pulls the published image; this file swaps in a local build for
 # contributors:
 #
-#   docker compose -f compose.production.yml -f docker-compose.build.yml up -d --build
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 #
 # The built image is tagged voltlink:local and pull_policy: build keeps
 # `up --build` from ever pulling the published image for these roles.
 services:
+  secrets:
+    build: .
+    image: voltlink:local
+    pull_policy: build
   migrate:
     build: .
     image: voltlink:local

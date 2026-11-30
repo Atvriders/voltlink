@@ -1,12 +1,22 @@
 # CI overlay: runs the locally built voltlink:ci image instead of the published
-# GHCR image, so the image job can smoke the exact artifact it just built.
+# GHCR image, so the image job can smoke the exact artifact it just built, and
+# supplies the CI-only settings. Every value CI changes relative to the
+# production file lives HERE — the base file has no interpolation, so nothing
+# can be overridden by a stray .env or shell variable.
 services:
+  secrets:
+    image: voltlink:ci
+    pull_policy: never
   migrate:
     image: voltlink:ci
     pull_policy: never
   web:
     image: voltlink:ci
     pull_policy: never
+    environment:
+      # The smoke runs over plain HTTP on loopback: no proxy in front of it.
+      PUBLIC_URL: http://localhost:3110
+      TRUST_PROXY: 'false'
   worker:
     image: voltlink:ci
     pull_policy: never
@@ -16,3 +26,6 @@ services:
   status:
     image: voltlink:ci
     pull_policy: never
+    environment:
+      PUBLIC_URL: http://localhost:3001
+      TRUST_PROXY: 'false'
