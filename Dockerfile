@@ -9,16 +9,19 @@ ARG NODE_IMAGE=node:24-bookworm-slim@sha256:c0a93797ee78814ae6d32fcca2561fdbbe42
 FROM ${NODE_IMAGE} AS os
 # openssl: Prisma 6 picks its engine from the detected OpenSSL.
 # tini: PID 1, forwards SIGTERM, reaps children (I-IMAGEBOOT init process).
-# libpam*, libzstd1: the pinned digest predates their bookworm-security
-# updates (libpam CVE-2025-6020 fixed in 1.5.2-6+deb12u3; libzstd
-# CVE-2026-124851 fixed in 1.5.4+dfsg2-5+deb12u1). The Trivy gate fails
+# libpam*, libzstd1, zlib1g: the pinned digest predates their
+# bookworm-security updates (libpam CVE-2025-6020 fixed in 1.5.2-6+deb12u3;
+# libzstd CVE-2026-124851 fixed in 1.5.4+dfsg2-5+deb12u1; zlib
+# CVE-2026-85091 fixed in 1:1.2.13.dfsg-1+deb12u1). The Trivy gate fails
 # HIGH/CRITICAL when a fix exists, so request the fixed versions explicitly;
 # add the next affected package here the same way rather than ignoring it.
+# Three rounds of this so far: the real fix is to refresh the NODE_IMAGE
+# digest, and until that happens each new security update is a one-line add.
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends \
       openssl ca-certificates tini \
       libpam0g libpam-modules libpam-modules-bin libpam-runtime \
-      libzstd1 \
+      libzstd1 zlib1g \
  && rm -rf /var/lib/apt/lists/*
 ENV CHECKPOINT_DISABLE=1 PRISMA_HIDE_UPDATE_MESSAGE=1
 WORKDIR /app
