@@ -161,7 +161,20 @@ for (const file of DOC_FILES) {
   }
 }
 
+// A CHANGELOG with two `## [Unreleased]` headings keeps the second one out of
+// view, which is where a release's entries quietly go missing (report §9).
+const changelog = readFileSync('CHANGELOG.md', 'utf8');
+const headings = changelog.split('\n').filter((line) => /^##\s/.test(line));
+const seen = new Set<string>();
+for (const heading of headings) {
+  if (seen.has(heading)) {
+    failed = true;
+    console.error(`✖ CHANGELOG.md: duplicate heading '${heading.trim()}'`);
+  }
+  seen.add(heading);
+}
+
 if (failed) process.exit(1);
 console.log(
-  '✓ install docs match the contract (one file, no .env, no stale variables, every named service exists).',
+  '✓ install docs match the contract (one file, no .env, no stale variables, every named service exists, CHANGELOG headings unique).',
 );

@@ -204,8 +204,6 @@ field for one) — that, plus the whole round-2 review corpus, is fixed here.
   (R2-41); the LOD0 triangle minimum is still met by flat subdivision
   (R2-42). Both remain open and tracked in PROGRESS.md.
 
-## [Unreleased]
-
 ### Added
 
 - OpenAPI 3.1 generated from the live route table (191+ operations, session /

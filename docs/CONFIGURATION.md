@@ -105,8 +105,11 @@ Self-host recipe (extract once, serve forever):
 ```bash
 pmtiles extract https://build.protomaps.com/<YYYYMMDD>.pmtiles ./tiles/region.pmtiles --bbox=-105.2,38.6,-104.0,39.5 --maxzoom=15
 # copy fonts/ and sprites/ from github.com/protomaps/basemaps-assets into ./tiles/assets (check its LICENSE files first)
-docker run -v "$PWD/tiles:/data/tiles:ro" -e VL_MAP_MODE=pmtiles -e VL_MAP_TILES_DIR=/data/tiles   -e VL_MAP_PMTILES_URL=/tiles/region.pmtiles ghcr.io/atvriders/voltlink:latest
+docker run -v "$PWD/tiles:/data/tiles:ro" -e VL_MAP_MODE=pmtiles -e VL_MAP_TILES_DIR=/data/tiles   -e VL_MAP_PMTILES_URL=/tiles/region.pmtiles ghcr.io/atvriders/voltlink:1.2.0
 ```
+
+Pin the release tag, not `latest`: `latest` follows every green main run, so it
+is unreleased code, and an install that names it changes under you (report §7).
 
 Never commit a provider key and never default to a keyed provider: a keyed tile
 URL is visible to every signed-in browser. If you use MapTiler, restrict the key
