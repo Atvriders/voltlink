@@ -12,9 +12,19 @@ import { runRetention } from '../telemetry/retention';
 import { getQueue } from '../core/queue';
 import { sseCount } from '../core/sse';
 import { env } from '../core/env';
+import { TeslaApiError } from '../providers/tesla/classify';
 import { APP_VERSION } from '@voltlink/shared';
 
 export const adminRouter = policyRouter('/api/v1/admin');
+
+/** One region's outcome, including what Tesla said when it failed (B2). */
+interface TeslaRegistrationResult {
+  region: string;
+  ok: boolean;
+  status?: number;
+  category?: string;
+  detail?: string;
+}
 
 adminRouter.post(
   '/tesla/partner-registration',
@@ -31,12 +41,28 @@ adminRouter.post(
         .json({ error: { code: 'VALIDATION', message: "regions must be 'na' and/or 'eu'." } });
       return;
     }
-    const results: { region: string; ok: boolean }[] = [];
+    // Review B2: a failure used to answer `{region, ok:false}` and nothing
+    // else, and the audit entry carried no result at all — an admin could see
+    // that registration failed but not what Tesla said, which is the only
+    // actionable part. Tesla's status and body go back to the caller and into
+    // the audit row; a token appears in neither (the body is Tesla's error
+    // text, and `classify` already caps it at 300 characters).
+    const results: TeslaRegistrationResult[] = [];
     for (const r of regions) {
       try {
         results.push(await registerPartner(r as 'na' | 'eu'));
-      } catch {
-        results.push({ region: r, ok: false });
+      } catch (err) {
+        results.push({
+          region: r,
+          ok: false,
+          ...(err instanceof TeslaApiError ? { status: err.status, category: err.category } : {}),
+          detail:
+            err instanceof TeslaApiError
+              ? err.detail
+              : err instanceof Error
+                ? err.message.slice(0, 300)
+                : 'unknown error',
+        });
       }
     }
     await audit({
@@ -44,6 +70,7 @@ adminRouter.post(
       action: 'tesla.partner_registration',
       entityType: 'provider',
       entityId: 'tesla',
+      details: { results },
     });
     res.json({ data: { results } });
   },
