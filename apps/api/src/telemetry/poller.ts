@@ -9,6 +9,7 @@ import { getProvider } from '../providers/registry';
 import { buildContext } from '../providers/registry';
 import { seededRng, hashString } from '../providers/types';
 import { planNextPoll, DEFAULT_TUNING } from './teslaPollPlanner';
+import { duePollableNow } from './pollable';
 import type { Prisma } from '@prisma/client';
 
 const TICK_MS = 15_000;
@@ -51,10 +52,7 @@ export class PollingScheduler {
     // two scheduler leaders can never double-plan a vehicle.
     const now = new Date();
     const due = await prisma.vehiclePollState.findMany({
-      where: {
-        nextPollAt: { lte: now },
-        vehicle: { active: true, providerAccount: { status: 'connected' } },
-      },
+      where: duePollableNow(now),
       select: {
         vehicleId: true,
         nextPollAt: true,

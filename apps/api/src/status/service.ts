@@ -7,6 +7,7 @@ import { env } from '../core/env';
 import { getSetting } from '../core/settings';
 import { sseCount } from '../core/sse';
 import { demoClockIsFrozen, demoClockNow } from '../core/demoClock';
+import { POLLABLE_VEHICLE, overduePollable } from '../telemetry/pollable';
 import type { ComponentStatus } from '@voltlink/shared';
 
 export const STATUS_GROUPS = ['Core', 'Data', 'Vehicle', 'Integrations', 'Providers'] as const;
@@ -135,15 +136,15 @@ export async function checkComponent(key: string): Promise<CheckResult> {
       if (!env.POLLER_ENABLED) {
         return { ok: true, latencyMs: latency(), detail: 'Polling paused by configuration.' };
       }
-      const vehicles = await prisma.vehicle.count({ where: { active: true } });
+      // Review 2.5: ask the question the way the scheduler asks it. A vehicle
+      // whose account needs re-linking is never planned, so counting it here
+      // turned one user's expired token into a public Telemetry outage.
+      const vehicles = await prisma.vehicle.count({ where: POLLABLE_VEHICLE });
       if (vehicles === 0) {
         return { ok: true, latencyMs: latency(), detail: 'No vehicles to poll yet.' };
       }
       const overdue = await prisma.vehiclePollState.count({
-        where: {
-          nextPollAt: { lt: new Date(Date.now() - 5 * 60_000) },
-          vehicle: { active: true },
-        },
+        where: overduePollable(new Date(), 5 * 60_000),
       });
       return {
         ok: overdue === 0,

@@ -109,4 +109,26 @@ describe('the telemetry probe reports a stalled poller, not a quiet car', () => 
     const result = await checkComponent('telemetry');
     expect(result.ok).toBe(false);
   });
+
+  it('ignores a vehicle whose account needs re-linking (review 2.5)', async () => {
+    // The scheduler plans only connected accounts, so this vehicle is never
+    // planned and its nextPollAt stays in the past forever. Counting it here
+    // made one user's expired token a public Telemetry outage.
+    const id = await addVehicle(new Date(Date.now() - 10 * 60_000));
+    await prisma.providerAccount.update({
+      where: { id: accountId },
+      data: { status: 'reauth_required' },
+    });
+    try {
+      const result = await checkComponent('telemetry');
+      expect(result.ok).toBe(true);
+    } finally {
+      await prisma.providerAccount.update({
+        where: { id: accountId },
+        data: { status: 'connected' },
+      });
+      await prisma.vehiclePollState.deleteMany({ where: { vehicleId: id } });
+      await prisma.vehicle.delete({ where: { id } });
+    }
+  });
 });
