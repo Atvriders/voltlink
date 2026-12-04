@@ -1243,14 +1243,25 @@ jobs:
           JWT=$(openssl rand -hex 32)
           MK=$(openssl rand -base64 32)
           SETUP_TOKEN=$(openssl rand -hex 24)
-          sed -i "s|^  POSTGRES_PASSWORD: .*|  POSTGRES_PASSWORD: '$PGP'|" docker-compose.yml
-          sed -i "s|^  JWT_SECRET: .*|  JWT_SECRET: '$JWT'|" docker-compose.yml
-          sed -i "s|^  VL_MASTER_KEY: .*|  VL_MASTER_KEY: '$MK'|" docker-compose.yml
-          # v1.2.0 kept a SECOND copy of the password inside DATABASE_URL. This
-          # is the same two-places problem §2 removed, and a sed on the
-          # POSTGRES_PASSWORD lines alone leaves migrate authenticating with the
-          # old value (first attempt at this step failed exactly there).
+          # v1.2.0 keeps THREE copies of the password at different indents:
+          # the settings anchor (2 spaces), the line inside DATABASE_URL, and
+          # the postgres service (6 spaces). A sed anchored on two spaces fixed
+          # the first and left the third, so postgres initialised with the
+          # published password and migrate presented the new one — 28P01 on the
+          # very first `up`. Match the key, not the indent.
+          sed -i "s|POSTGRES_PASSWORD: *'[^']*'|POSTGRES_PASSWORD: '$PGP'|" docker-compose.yml
+          sed -i "s|JWT_SECRET: *'[^']*'|JWT_SECRET: '$JWT'|" docker-compose.yml
+          sed -i "s|VL_MASTER_KEY: *'[^']*'|VL_MASTER_KEY: '$MK'|" docker-compose.yml
           sed -i "s|postgresql://voltlink:[^@]*@postgres|postgresql://voltlink:$PGP@postgres|" docker-compose.yml
+          # What matters is that NO copy of the published password is left and
+          # that both the key and the URL carry the new one. Counting lines is
+          # brittle here: v1.2.0's own comment block quotes the same shapes.
+          grep -q "POSTGRES_PASSWORD: '$PGP'" docker-compose.yml
+          grep -q "postgresql://voltlink:$PGP@postgres" docker-compose.yml
+          if grep -q '34049cde44baaf9b32d03fb3451a074d5296e1c1b4d53494' docker-compose.yml; then
+            echo '::error::a copy of the published database password survived the rewrite'
+            exit 1
+          fi
           sed -i "s|^  PUBLIC_URL: .*|  PUBLIC_URL: http://127.0.0.1:3110|" docker-compose.yml
           sed -i "s|^  VL_ALLOW_INSECURE_HTTP: .*|  VL_ALLOW_INSECURE_HTTP: 'true'|" docker-compose.yml
           sed -i "s|^  VL_SETUP_TOKEN: .*|  VL_SETUP_TOKEN: '$SETUP_TOKEN'|" docker-compose.yml
@@ -1260,7 +1271,12 @@ jobs:
           docker tag voltlink:ci ghcr.io/atvriders/voltlink:v1.2.0
           docker pull -q postgres:17-alpine
           docker pull -q redis:7-alpine
-          docker compose -p voltlink-d up -d --pull never --wait
+          if ! docker compose -p voltlink-d up -d --pull never --wait; then
+            echo '::error::the v1.2.0 phase of case d did not start; logs follow'
+            docker compose -p voltlink-d logs --no-color --tail=60 migrate || true
+            docker compose -p voltlink-d logs --no-color --tail=20 postgres || true
+            exit 1
+          fi
           BEFORE=$(docker compose -p voltlink-d exec -T postgres \
             psql -U voltlink -d voltlink -tAc "SELECT count(*) FROM _prisma_migrations")
           test "${BEFORE:-0}" -ge 1
