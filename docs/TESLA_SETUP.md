@@ -4,7 +4,30 @@ VoltLink talks to Tesla through the official Fleet API. All vehicle commands
 are signed by Tesla's `tesla-http-proxy` sidecar; nothing is called without the
 proxy except `wake_up` and data endpoints.
 
-## 1. Developer app
+## 2. The setup, in order
+
+The rest of this file is detail. This is the order, and it matters: Tesla
+verifies the domain by fetching a key that has to be served BEFORE you ask it to
+register, and an account that is "connected" with no vehicles imported shows no
+data.
+
+| #   | Step                                                                                            | Where      |
+| --- | ----------------------------------------------------------------------------------------------- | ---------- |
+| 1   | Create the developer app, note the client ID and secret                                         | §3         |
+| 2   | Make the key pair on the host (never in the image)                                              | §4         |
+| 3   | Uncomment the mount and put the **public** key where the web role serves it                     | §4         |
+| 4   | Check `https://<your host>/.well-known/appspecific/com.tesla.3p.public-key.pem` answers with it | §4         |
+| 5   | Put the client ID, secret and redirect URI in the compose file                                  | §5         |
+| 6   | Register the domain with Tesla, per region — Providers → **Register with Tesla**                | §6         |
+| 7   | Set the Allowed Origin in the developer app, then connect an account                            | §6, §7     |
+| 8   | Import the vehicles, pair the virtual key if commands are needed, watch the cost                | §7, §8, §9 |
+
+Steps 3 and 4 exist because of one live failure worth remembering: with no mount,
+`/.well-known` answers 404, Tesla's registration check fails, and the error you
+see on the Providers page says the install is not registered — which reads like
+the registration step is broken when the key was never served.
+
+## 3. Developer app
 
 1. Create an app on https://developer.tesla.com (verified email, MFA, business
    details). Request only `vehicle_device_data`, `vehicle_location`,
@@ -14,7 +37,7 @@ proxy except `wake_up` and data endpoints.
 3. Add a payment method and set a billing limit (the default limit is 0, and
    apps without a payment method are disabled).
 
-## 2. Keys and public-key hosting
+## 4. Keys and public-key hosting
 
 On the host (never in the image):
 
@@ -39,38 +62,39 @@ chmod 0400 tesla/keys/fleet-key.pem tesla/proxy-tls/tls-key.pem
   `/.well-known/appspecific/com.tesla.3p.public-key.pem` (route wired before the
   SPA fallback). Keep it reachable — Tesla re-checks it.
 
-## 3. Partner registration
+### Put the public key where the web role serves it
 
-Start the proxy profile and register the partner account in every region of
-operation (instance admin):
+The shipped `docker-compose.yml` carries this mount, commented out, on the `web`
+service (and the `tesla_public` volume at the bottom of the file). Uncomment both
+and create the volume with the key in it:
 
 ```bash
-docker compose --profile tesla up -d
-# via the API: POST /api/v1/admin/tesla/partner-registration {"regions":"na,eu"}
+docker volume create voltlink_tesla_public
+docker run --rm --user 0:0   -v voltlink_tesla_public:/run/voltlink/tesla \
+  -v "$PWD/tesla/public:/src:ro" alpine \
+  sh -c 'cp /src/com.tesla.3p.public-key.pem /run/voltlink/tesla/public-key.pem &&
+         chmod 0644 /run/voltlink/tesla/public-key.pem'
 ```
 
-The profile mounts your `tesla/keys/fleet-key.pem` and the proxy CA
-(`tesla/proxy-tls`) READ-ONLY into the **proxy** service. The app roles also need
-the public key and the CA, and the shipped `docker-compose.yml` does not add
-them for you — without these two mounts `web` cannot serve
-`/.well-known/appspecific/com.tesla.3p.public-key.pem` (Tesla's partner
-verification then fails) and cannot trust the proxy's self-signed certificate:
+The **private** key never goes into that volume — only the `.pub`. Then
+recreate the stack (`docker compose up -d --wait --force-recreate`) and check
+the URL above answers with the PEM before you register. A 404 there is the whole
+cause of "this install is not registered with Tesla" on the Providers page.
+
+On a stack manager, the equivalent is a bind mount into the same path, with an
+absolute host path — Portainer runs the stack from its own directory, so a
+relative `./tesla/...` lands in the wrong place:
 
 ```yaml
-# under services.web and services.worker
+# under services.web
 volumes:
   - /srv/voltlink/tesla/public/com.tesla.3p.public-key.pem:/run/voltlink/tesla/public-key.pem:ro
-  - /srv/voltlink/tesla/proxy-tls/tls-cert.pem:/run/voltlink/tesla/proxy-ca.pem:ro
-environment:
-  NODE_EXTRA_CA_CERTS: /run/voltlink/tesla/proxy-ca.pem
 ```
 
-Use absolute host paths: Portainer runs the stack from its own project
-directory, so a relative `./tesla/...` lands in the wrong place. Commands also
-need `TESLA_COMMAND_PROXY_URL` (`https://tesla-proxy:4443`, the default in the
-profile) — empty means Tesla commands stay unsupported.
+The key is read once per process and cached only when it loads, so a key that
+appears after boot is served on the next request — no restart needed.
 
-## 4. Environment
+## 5. Environment
 
 | Var                                           | Meaning                                                     |
 | --------------------------------------------- | ----------------------------------------------------------- |
@@ -85,7 +109,54 @@ profile) — empty means Tesla commands stay unsupported.
 | `TESLA_COMMAND_PROXY_URL`                     | `https://tesla-proxy:4443` (empty ⇒ commands unsupported)   |
 | `NODE_EXTRA_CA_CERTS`                         | `/run/voltlink/tesla/proxy-ca.pem`                          |
 
-## 5. Connecting an account
+## 6. Partner registration
+
+Start the proxy profile and register the partner account in every region of
+operation (instance admin):
+
+```bash
+docker compose --profile tesla up -d
+# via the API: POST /api/v1/admin/tesla/partner-registration {"regions":"na,eu"}
+```
+
+Two things must be true before you register, and both are in §4: the public key
+is mounted where `web` serves it (the shipped compose file has the mount,
+commented out), and `/.well-known/appspecific/com.tesla.3p.public-key.pem`
+answers with that PEM. Tesla fetches the key while registering, so registering
+first and mounting later fails the check and looks like a registration fault.
+
+Register per region from the UI — **Providers → Register with Tesla** — or with
+the API:
+
+```bash
+curl -X POST https://<your host>/api/v1/admin/tesla/partner-registration \
+  -H 'content-type: application/json' -b cookies.txt \
+  -d '{"regions":"na,eu"}'
+```
+
+The answer now carries Tesla's own status and error text per region, and the
+same result is written to the audit log, so a refusal says _why_ (the usual one
+is the key above not being served).
+
+The profile mounts your `tesla/keys/fleet-key.pem` and the proxy CA
+(`tesla/proxy-tls`) READ-ONLY into the **proxy** service. If the app roles also
+need to trust the proxy's self-signed certificate, add the CA to the web and
+worker services as well:
+
+```yaml
+# under services.web and services.worker
+volumes:
+  - /srv/voltlink/tesla/proxy-tls/tls-cert.pem:/run/voltlink/tesla/proxy-ca.pem:ro
+environment:
+  NODE_EXTRA_CA_CERTS: /run/voltlink/tesla/proxy-ca.pem
+```
+
+Use absolute host paths: Portainer runs the stack from its own project
+directory, so a relative `./tesla/...` lands in the wrong place. Commands also
+need `TESLA_COMMAND_PROXY_URL` (`https://tesla-proxy:4443`, the default in the
+profile) — empty means Tesla commands stay unsupported.
+
+## 7. Connecting an account
 
 `POST /api/v1/providers/tesla/authorize {organizationId}` redirects to Tesla's
 consent page with PKCE (S256) and a single-use, session-bound `state`. The
@@ -98,14 +169,14 @@ After connecting, `POST /api/v1/providers/:accountId/import` lists vehicles
 (paginated, no `vehicle_data` loop) and computes per-vehicle capabilities from
 scopes, `vehicle_config`/`vehicle_state` and `fleet_status`.
 
-## 6. Virtual keys
+## 8. Virtual keys
 
 Vehicles with `vehicle_command_protocol_required: true` need the app's virtual
 key. Readiness shows the pairing link
 `https://tesla.com/_ak/<domain>?vin=<VIN>` (Tesla app 4.27.3+). Until the key is
 paired, signed commands are disabled with `virtual_key_not_paired`.
 
-## 7. Sleep and cost
+## 9. Sleep and cost
 
 Never poll `vehicle_data` on an asleep car. The planner asks the free vehicle
 endpoint first and only reads telemetry when the car is actually online, so a
@@ -203,7 +274,7 @@ limit is the backstop — and mind that exceeding it _disables the app and remov
 Fleet Telemetry configurations permanently_, so set it above what you expect to
 spend rather than at exactly $10.
 
-## 8. Live acceptance (requires real credentials — blocked locally)
+## 10. Live acceptance (requires real credentials — blocked locally)
 
 The live run (L2207-2228) needs a real Tesla with owner access: connect with
 PKCE, tamper-test PKCE enforcement, import, confirm capabilities, leave the car

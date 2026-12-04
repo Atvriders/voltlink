@@ -113,6 +113,18 @@ On a stack manager (Portainer and similar) there is no
 `docker compose run`; use the equivalent `docker run`, documented in
 [DOCKER_COMPOSE.md](DOCKER_COMPOSE.md) §11, with the same three `-e` values.
 
+**Carry your own edits over.** The new file is not your old one, and anything
+you added to it is gone unless you put it back. For a Tesla install that is
+usually two things, and the first one is not optional if Tesla is configured:
+
+1. the public-key mount on `web` and the `tesla_public` volume — the new file
+   ships both **commented out**, so uncomment them and keep the volume name the
+   same (`<your stack>_tesla_public`) or the key will not be found;
+2. any bind mount you added for a host directory the stack reads.
+
+The migration `import` above only moves secrets. Mounts live in the file, and a
+file that was rewritten from the download has none of yours.
+
 ### Rolling back
 
 Roll back **only before rotating**, and only with the volume's values put into

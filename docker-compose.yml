@@ -235,6 +235,14 @@ services:
       VL_ROLE: web
     volumes:
       - secrets:/run/voltlink/secrets:ro
+      # Tesla: uncomment BOTH lines to serve the partner public key. The mount
+      # is read-only and the volume starts empty, so leaving it commented out
+      # costs nothing but a 404 on /.well-known until Tesla is set up. See
+      # docs/TESLA_SETUP.md step 3 — the key has to be served BEFORE Tesla will
+      # verify the domain, so this comes before Register. The volume name is
+      # `<your stack>_tesla_public`: with the default stack name that is
+      # `voltlink_tesla_public`.
+      # - tesla_public:/run/voltlink/tesla:ro
     networks: [internal, egress]
     depends_on:
       secrets:
@@ -359,3 +367,8 @@ volumes:
   # generated on first start. Losing it makes the stored provider tokens and
   # TOTP secrets unreadable; it is as important as the database.
   secrets:
+  # Tesla's partner public key (public, safe to back up and to copy around).
+  # Uncomment together with the web mount above; `docker volume create
+  # voltlink_tesla_public` then put com.tesla.3p.public-key.pem in it as
+  # public-key.pem (docs/TESLA_SETUP.md step 3).
+  # tesla_public:
