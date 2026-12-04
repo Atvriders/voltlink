@@ -202,18 +202,29 @@ PROJECT=voltlink                          # your stack's project name
 IMAGE=ghcr.io/atvriders/voltlink:v1.2.0   # the image your stack file uses
 
 # One-time import, with the values from your old file (UPGRADING.md, case a/d):
-docker run --rm --network "${PROJECT}_internal" \
+docker run --rm --user 0:0 --network "${PROJECT}_internal" \
   -v "${PROJECT}_secrets:/run/voltlink/secrets" \
   -e POSTGRES_HOST=postgres -e SECRETS_DIR=/run/voltlink/secrets \
   -e POSTGRES_PASSWORD="$PG" -e JWT_SECRET="$JWT" -e VL_MASTER_KEY="$MK" \
   "$IMAGE" secrets import
 
 # Rotation: the database password first, then every file.
-docker run --rm --network "${PROJECT}_internal" \
+docker run --rm --user 0:0 --network "${PROJECT}_internal" \
   -v "${PROJECT}_secrets:/run/voltlink/secrets" \
   -e POSTGRES_HOST=postgres -e SECRETS_DIR=/run/voltlink/secrets \
   "$IMAGE" secrets rotate
 ```
+
+`--user 0:0` is not optional. The image runs as uid 10001, but the secrets
+volume belongs to root, and the role writes each file mode 0400 and then hands
+it to uid 10001 — that `chown` needs root. The compose file's `secrets` service
+says the same thing with `user: '0:0'`. Without the flag the command fails with
+`EPERM` and writes nothing.
+
+The network only has to exist, not to be reachable from outside: your stack's
+`up` creates it as `<project>_internal`. If you are importing before that first
+`up` — the order UPGRADING.md asks for — and the name is not there yet, create
+it yourself: `docker network create "${PROJECT}_internal" --internal`.
 
 Then recreate the app containers from the stack manager's UI — "recreate", not
 "restart": `rotate` changes the volume, and a restarted container keeps the old

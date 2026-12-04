@@ -1322,11 +1322,19 @@ jobs:
           sed -i "s|^  PUBLIC_URL: .*|  PUBLIC_URL: http://127.0.0.1:3110|" docker-compose.yml
           sed -i "s|^  VL_ALLOW_INSECURE_HTTP: .*|  VL_ALLOW_INSECURE_HTTP: 'true'|" docker-compose.yml
           sed -i "s|^  VL_SETUP_TOKEN: .*|  VL_SETUP_TOKEN: '$SETUP_TOKEN'|" docker-compose.yml
+          # Review 2.8: this case IS the stack-manager layout, and a stack
+          # manager cannot run `docker compose run`. The import goes through the
+          # plain `docker run` form DOCKER_COMPOSE.md §11 documents, so that form
+          # is the one CI proves — including the `--user 0:0` the first draft of
+          # that section was missing: the secrets volume belongs to root and the
+          # role hands each file to uid 10001.
+          docker run --rm --user 0:0 --network voltlink-d_internal \
+            -v voltlink-d_secrets:/run/voltlink/secrets \
+            -e POSTGRES_HOST=postgres -e SECRETS_DIR=/run/voltlink/secrets \
+            -e POSTGRES_PASSWORD="$PGP" -e JWT_SECRET="$JWT" -e VL_MASTER_KEY="$MK" \
+            voltlink:ci secrets import | tee /tmp/import-d.log
           cp ../docker-compose.ci.yml .
           printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml\n' > .env
-          docker compose -p voltlink-d run --rm \
-            -e POSTGRES_PASSWORD="$PGP" -e JWT_SECRET="$JWT" -e VL_MASTER_KEY="$MK" \
-            secrets import | tee /tmp/import-d.log
           if ! grep -q 'imported postgres_password, jwt_secret, master_key' /tmp/import-d.log; then
             echo '::error::import did not write all three values into the empty volume'
             exit 1
