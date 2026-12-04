@@ -1246,6 +1246,11 @@ jobs:
           sed -i "s|^  POSTGRES_PASSWORD: .*|  POSTGRES_PASSWORD: '$PGP'|" docker-compose.yml
           sed -i "s|^  JWT_SECRET: .*|  JWT_SECRET: '$JWT'|" docker-compose.yml
           sed -i "s|^  VL_MASTER_KEY: .*|  VL_MASTER_KEY: '$MK'|" docker-compose.yml
+          # v1.2.0 kept a SECOND copy of the password inside DATABASE_URL. This
+          # is the same two-places problem §2 removed, and a sed on the
+          # POSTGRES_PASSWORD lines alone leaves migrate authenticating with the
+          # old value (first attempt at this step failed exactly there).
+          sed -i "s|postgresql://voltlink:[^@]*@postgres|postgresql://voltlink:$PGP@postgres|" docker-compose.yml
           sed -i "s|^  PUBLIC_URL: .*|  PUBLIC_URL: http://127.0.0.1:3110|" docker-compose.yml
           sed -i "s|^  VL_ALLOW_INSECURE_HTTP: .*|  VL_ALLOW_INSECURE_HTTP: 'true'|" docker-compose.yml
           sed -i "s|^  VL_SETUP_TOKEN: .*|  VL_SETUP_TOKEN: '$SETUP_TOKEN'|" docker-compose.yml
