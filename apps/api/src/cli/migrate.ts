@@ -9,6 +9,7 @@ import path from 'node:path';
 import { pool, withAdvisoryLock } from '../core/db';
 import { PATHS } from '../core/paths';
 import { runDataTasks } from './dataTasks';
+import { authFailureHint, isAuthFailure } from './migrationHints';
 
 function prismaCli(): string {
   const local = path.join(PATHS.root, 'node_modules', '.bin', 'prisma');
@@ -124,8 +125,14 @@ if (process.argv[1]?.endsWith('migrate.cjs') || process.argv[1]?.endsWith('migra
       console.log('[voltlink] migrations current');
       process.exit(0);
     })
-    .catch((err) => {
-      console.error('[voltlink] migration failed:', err);
+    .catch((err: unknown) => {
+      // A password the database does not accept is the one failure an
+      // operator can fix in seconds — if they are told where to look.
+      if (isAuthFailure(err as { code?: string; message?: string })) {
+        console.error(authFailureHint());
+      } else {
+        console.error('[voltlink] migration failed:', err);
+      }
       process.exit(1);
     });
 }

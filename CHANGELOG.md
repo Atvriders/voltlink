@@ -4,7 +4,18 @@ All notable changes to VoltLink are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.2.0] — proposed (not tagged)
+## [Unreleased]
+
+### Fixed
+
+- The `migrate` role prints an actionable message when the database rejects
+  the password (`28P01`), naming the two places the password lives, the
+  `pgdata` volume that may have been created with an older one, and the
+  `down -v` escape hatch — instead of a raw driver dump.
+
+## [1.2.0] — 2026-12-03
+
+One file, secrets in it, tunnel-ready defaults.
 
 The install is one file. `docker-compose.yml` is the production file: it pulls
 the published image, holds every setting — the three secrets included — as a
