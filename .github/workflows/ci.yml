@@ -671,8 +671,8 @@ jobs:
               | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j.name, Object.keys(j.volumes||{}).sort().join(','));});"
           done | sort -u > /tmp/names.txt
           test "$(wc -l < /tmp/names.txt)" = "1"
-          grep -qx 'voltlink pgdata' /tmp/names.txt
-          echo "ok: every invocation renders project voltlink + volume pgdata"
+          grep -qx 'voltlink pgdata,secrets' /tmp/names.txt
+          echo "ok: every invocation renders project voltlink + the pgdata and secrets volumes"
       - name: actionlint
         run: |
           set -e

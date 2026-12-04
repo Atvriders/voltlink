@@ -57,8 +57,13 @@ RUN --mount=type=cache,target=/root/.npm \
     npm ci --omit=dev --workspace=@voltlink/api --include-workspace-root=false --no-audit --no-fund \
  && node node_modules/prisma/build/index.js generate --schema apps/api/prisma/schema.prisma \
  && rm -rf node_modules/@voltlink \
- && test -f apps/api/node_modules/argon2/package.json \
- && node -e "new (require('@prisma/client').PrismaClient)()"
+ # Assert the native module is installable and the client instantiates, not
+ # that npm happened to hoist argon2 to one particular directory: a lockfile
+ # change (every Dependabot PR) can move it to the root node_modules, and the
+ # old `test -f apps/api/node_modules/argon2/package.json` then failed a build
+ # that was perfectly fine. Work from apps/api so resolution matches runtime.
+ && cd apps/api \
+ && node -e "require.resolve('argon2'); new (require('@prisma/client').PrismaClient)()"
 
 FROM os AS runtime
 # The release version, passed from package.json by CI (item 8/R10 step 6);
