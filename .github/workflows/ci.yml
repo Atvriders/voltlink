@@ -53,6 +53,8 @@ jobs:
         run: npm run typecheck
       - name: Compose passes every ENV_SPEC variable (I-COMPOSEENV)
         run: npm run check:compose
+      - name: The version the binary reports is the version being built
+        run: npm run check:version
       - name: Compose files parse (G-01)
         run: |
           # v1.2.0: the production file holds literal values, so a config-only
@@ -682,6 +684,7 @@ jobs:
           set -e
           npm run check:compose
           npm run check:docs
+          npm run check:version
           npm run check:addresses
           npm run check:token-extraction
           npx vitest run --project scripts
@@ -876,6 +879,11 @@ jobs:
           [ "$GOT" = "$DIGEST" ] || { echo "::error::sha tag digest $GOT != main's artifact digest $DIGEST"; exit 1; }
           VERSION="v$(node -p "require('./package.json').version")"
           [ "${GITHUB_REF_NAME}" = "$VERSION" ] || { echo "::error::tag ${GITHUB_REF_NAME} != package version $VERSION"; exit 1; }
+          # APP_VERSION is what /healthz, the OpenAPI document and the status
+          # role report. It drifted to 1.1.1 through the v1.2.0 release and
+          # nothing caught it (report §4), so the tag now refuses to publish
+          # unless it matches this tag too.
+          TAG="${GITHUB_REF_NAME}" npm run check:version
           # The label carries the bare semver (package.json), not the 'v'.
           # imagetools' template has no .Image.Labels field, so pull the
           # digest and read the image config's labels.

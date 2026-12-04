@@ -10,4 +10,4 @@ export * from './commandControls';
 export * from './freshness';
 
 export const APP_NAME = 'VoltLink';
-export const APP_VERSION = '1.1.1';
+export const APP_VERSION = '1.2.0';

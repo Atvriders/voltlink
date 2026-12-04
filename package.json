@@ -34,6 +34,7 @@
     "prisma:generate": "prisma generate --schema apps/api/prisma/schema.prisma",
     "check:compose": "tsx scripts/check-compose.ts",
     "check:docs": "tsx scripts/check-docs.ts",
+    "check:version": "tsx scripts/check-version.ts",
     "check:token-extraction": "node scripts/check-token-extraction.mjs",
     "check:bundle": "tsx scripts/check-bundle.ts",
     "check:stack-safety": "tsx scripts/check-stack-safety.ts",
