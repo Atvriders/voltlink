@@ -1105,6 +1105,9 @@ jobs:
       - name: 'Upgrade case c: v1.2.0 as shipped (secrets in the file), then rotate'
         run: |
           set -e
+          # `docker compose … | tee` returns tee's status, so `set -e` cannot see a
+          # failed `up`. It hid exactly that for one run.
+          set -o pipefail
           mkdir -p upgrade-c && cd upgrade-c
           # A v1.2.0 install exactly as that release shipped: the secrets are
           # the published literals in its own compose file, and there is no
@@ -1114,9 +1117,19 @@ jobs:
           sed -i "s|^  PUBLIC_URL: .*|  PUBLIC_URL: http://127.0.0.1:3110|" docker-compose.yml
           sed -i "s|^  VL_ALLOW_INSECURE_HTTP: .*|  VL_ALLOW_INSECURE_HTTP: 'true'|" docker-compose.yml
           sed -i "s|^  VL_SETUP_TOKEN: .*|  VL_SETUP_TOKEN: '$SETUP_TOKEN'|" docker-compose.yml
-          printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml\n' > .env
-          cp ../docker-compose.ci.yml .
-          docker compose -p voltlink-c up -d --wait
+          # NO CI OVERLAY for this phase. The overlay exists to swap in the
+          # locally built image, but it also DECLARES a `secrets` service, and
+          # merging it onto v1.2.0's file injects a service that release never
+          # had — no role, no volume, no secret dir — which starts as an unroled
+          # web process and exits 1, failing `up --wait` (run 47296738883).
+          # v1.2.0's file is run verbatim instead, with the local image tagged
+          # as the reference it names and `--pull never` so nothing leaves the
+          # box. `--pull never` covers every service, so fetch the two upstream
+          # images the file uses first.
+          docker tag voltlink:ci ghcr.io/atvriders/voltlink:v1.2.0
+          docker pull -q postgres:17-alpine
+          docker pull -q redis:7-alpine
+          docker compose -p voltlink-c up -d --pull never --wait
           BEFORE=$(docker compose -p voltlink-c exec -T postgres \
             psql -U voltlink -d voltlink -tAc "SELECT count(*) FROM _prisma_migrations")
           test "${BEFORE:-0}" -ge 1
@@ -1125,11 +1138,14 @@ jobs:
             SMOKE_EMAIL='upgrade-c@example.invalid' node ../scripts/smoke.mjs
           # The upgrade: the new file, no secret of its own. The database still
           # opens because the secrets service adopts the v1.2.0 values it finds
-          # an existing pgdata for, and says so loudly.
+          # an existing pgdata for, and says so loudly. From here the overlay
+          # applies again — the new file DOES have the services it names.
           cp ../docker-compose.yml .
           sed -i "s|^  PUBLIC_URL: .*|  PUBLIC_URL: http://127.0.0.1:3110|" docker-compose.yml
           sed -i "s|^  VL_ALLOW_INSECURE_HTTP: .*|  VL_ALLOW_INSECURE_HTTP: 'true'|" docker-compose.yml
           sed -i "s|^  VL_SETUP_TOKEN: .*|  VL_SETUP_TOKEN: '$SETUP_TOKEN'|" docker-compose.yml
+          cp ../docker-compose.ci.yml .
+          printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml\n' > .env
           docker compose -p voltlink-c up -d --wait --force-recreate \
             2>&1 | tee /tmp/upgrade-c-up.log
           # `up -d` prints container STATE, never a container's stdout, so the
