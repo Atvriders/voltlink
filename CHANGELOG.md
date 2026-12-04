@@ -36,6 +36,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   proxy CA into the app roles. It does not; the section now shows the mounts an
   operator has to add, without which the well-known public-key route 404s.
 
+### Security
+
+- `dompurify` 3.5.1. A high-severity advisory landed against `<= 3.4.18` on
+  2026-12-04 and the `npm audit --audit-level=high` gate in `checks` failed on
+  it. Seven moderate findings remain, all in dev-only tooling
+  (`@gltf-transform/cli` → `glob`/`minimatch`/`caporal`, and the vitest 4.x
+  family); none is reachable from the server or the shipped bundle.
+
 ## [1.2.0] — 2026-12-03
 
 One file, secrets in it, tunnel-ready defaults.
