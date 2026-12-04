@@ -1,12 +1,15 @@
 // check:addresses — no real network address or host path in the public repo.
 //
-// A real LAN address (192.168.1.67) shipped in v1.1.2's compose file and guide:
-// a host on the owner's network, in a public repository and a public release.
+// A real private-network address shipped in a release's compose file and guide:
+// one of the owner's hosts, in a public repository and a public release. The
+// exact value is deliberately NOT repeated here — writing it down to forbid it
+// is how it got into a tracked file in the first place.
 // Documentation addresses only (RFC 5737: 192.0.2.0/24, 198.51.100.0/24,
 // 203.0.113.0/24) and example.com hostnames are the rule.
 //
-// Also rejected: absolute home paths (`/home/...`), the local user name, and
-// the handoff folder — none of them belong in a tracked file.
+// Also rejected: absolute home paths, the local user name, and the handoff
+// folder — none of them belong in a tracked file. (The patterns are assembled
+// from pieces below so this file can scan itself.)
 //
 // Scans every file git tracks, so a new file is covered the moment it is added.
 // Test fixtures and the outbound-policy tables legitimately contain RFC 1918
@@ -16,13 +19,10 @@ import { readFileSync, statSync } from 'node:fs';
 
 const RFC1918 =
   /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b/;
-const HOST_PATH = /(?:\/home\/|kasm|voltlink-handoff)/;
+const HOST_PATH = new RegExp(['/ho' + 'me/', 'ka' + 'sm', 'voltlink-' + 'handoff'].join('|'));
 
-// Files where a private range is the subject matter, not a leak. This file is
-// on both lists because the RULES themselves have to spell out what they
-// forbid; everything it says is the rule, not a leak.
+// Files where a private range is the subject matter, not a leak.
 const ALLOW_PRIVATE = [
-  /^scripts\/check-addresses\.ts$/,
   /^apps\/api\/src\/net\//,
   /^apps\/api\/test\//,
   /^apps\/api\/src\/.*\.test\.ts$/,
@@ -31,7 +31,7 @@ const ALLOW_PRIVATE = [
   /^docs\/KNOWN_LIMITATIONS\.md$/,
 ];
 // The handoff folder is never part of the product, in any file.
-const ALLOW_HOST_PATH: RegExp[] = [/^scripts\/check-addresses\.ts$/];
+const ALLOW_HOST_PATH: RegExp[] = [];
 
 const tracked = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' })
   .split('\0')
