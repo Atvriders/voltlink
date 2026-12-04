@@ -22,6 +22,27 @@ import type { VehicleClass } from '@voltlink/shared';
 
 const VEHICLES_PATH = '/api/1/vehicles';
 
+/**
+ * Tesla's own words for the car's connectivity, from the free vehicle
+ * endpoint. `unknown` is kept distinct so the scheduler can treat "we have no
+ * idea" differently from "the car is out of coverage".
+ */
+function connectivityOf(res: { state?: string; in_service?: boolean } | undefined): {
+  connectivity: 'online' | 'asleep' | 'offline' | 'unknown';
+} {
+  const raw = res?.state ?? 'unknown';
+  const connectivity = res?.in_service
+    ? 'offline'
+    : raw === 'online'
+      ? 'online'
+      : raw === 'asleep'
+        ? 'asleep'
+        : raw === 'offline'
+          ? 'offline'
+          : 'unknown';
+  return { connectivity };
+}
+
 // Map Tesla VIN position 4 (model code) to a VoltLink vehicle class
 // (guide 06 §12). TI-60: the old code read digit 8, so every real 5YJ3… VIN
 // imported as 'fallback'.
@@ -179,6 +200,26 @@ export class TeslaProviderImpl implements VehicleProvider {
     };
   }
 
+  /**
+   * Free connectivity probe: GET /vehicles/{vin} is unbilled and does NOT
+   * wake the car, so the scheduler can watch a parked car for nothing.
+   */
+  async fetchConnectivity(
+    ctx: ProviderContext,
+    providerVehicleId: string,
+  ): Promise<{ connectivity: 'online' | 'asleep' | 'offline' | 'unknown' }> {
+    const stateRes = await teslaRequest({
+      accountId: ctx.accountId,
+      method: 'GET',
+      path: `${VEHICLES_PATH}/${providerVehicleId}`,
+      meter: 'unbilled',
+    });
+    const stateBody = (await stateRes.json()) as {
+      response?: { state?: string; in_service?: boolean };
+    };
+    return connectivityOf(stateBody.response);
+  }
+
   async fetchState(ctx: ProviderContext, providerVehicleId: string): Promise<FetchStateResult> {
     // State without waking: /vehicles/{vin} first (P-TESLAMAP).
     const stateRes = await teslaRequest({
@@ -190,14 +231,11 @@ export class TeslaProviderImpl implements VehicleProvider {
     const stateBody = (await stateRes.json()) as {
       response?: { state?: string; in_service?: boolean; vehicle_config?: Record<string, unknown> };
     };
-    const raw = stateBody.response?.state ?? 'unknown';
-    const conn: 'online' | 'asleep' | 'offline' = stateBody.response?.in_service
-      ? 'offline'
-      : raw === 'online'
-        ? 'online'
-        : raw === 'asleep'
-          ? 'asleep'
-          : 'offline';
+    // fetchState collapses "unknown" to offline: it is about to throw, and the
+    // retry cadence for both is the same.
+    const probed = connectivityOf(stateBody.response).connectivity;
+    const conn: 'online' | 'asleep' | 'offline' =
+      probed === 'online' || probed === 'asleep' ? probed : 'offline';
 
     if (conn !== 'online') {
       // One vehicle_data_cached fetch to capture the final state (never wakes).

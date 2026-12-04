@@ -77,6 +77,10 @@ x-voltlink-environment: &app_env
   TESLA_PUBLIC_KEY_FILE: /run/voltlink/tesla/public-key.pem
   TESLA_COMMAND_PROXY_URL: ''
   TESLA_ALLOW_TEST_ENDPOINTS: 'false'
+  # Billed vehicle_data requests per Tesla account per UTC day ($0.002 each).
+  # Empty = 0.30, about 150 requests, which keeps one car inside Tesla's $10
+  # monthly credit. '0' = no cap. Once spent, the poller drops to free
+  # connectivity probes until the next UTC day.
   TESLA_DAILY_BUDGET_USD: ''
 
   # Tessie (third-party provider). Empty = disabled.

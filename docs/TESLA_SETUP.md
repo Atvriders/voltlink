@@ -50,11 +50,24 @@ docker compose --profile tesla up -d
 ```
 
 The profile mounts your `tesla/keys/fleet-key.pem` and the proxy CA
-(`tesla/proxy-tls`) READ-ONLY into the app roles and exports
-`NODE_EXTRA_CA_CERTS`, so web and worker reach `https://tesla-proxy:4443`
-over the shared `egress` network with the mounted CA. The proxy certificate
-must carry `subjectAltName=DNS:tesla-proxy` (the command in section 2 does).
-Set `TESLA_COMMAND_PROXY_URL` (`https://tesla-proxy:4443`, the default in the
+(`tesla/proxy-tls`) READ-ONLY into the **proxy** service. The app roles also need
+the public key and the CA, and the shipped `docker-compose.yml` does not add
+them for you — without these two mounts `web` cannot serve
+`/.well-known/appspecific/com.tesla.3p.public-key.pem` (Tesla's partner
+verification then fails) and cannot trust the proxy's self-signed certificate:
+
+```yaml
+# under services.web and services.worker
+volumes:
+  - /srv/voltlink/tesla/public/com.tesla.3p.public-key.pem:/run/voltlink/tesla/public-key.pem:ro
+  - /srv/voltlink/tesla/proxy-tls/tls-cert.pem:/run/voltlink/tesla/proxy-ca.pem:ro
+environment:
+  NODE_EXTRA_CA_CERTS: /run/voltlink/tesla/proxy-ca.pem
+```
+
+Use absolute host paths: Portainer runs the stack from its own project
+directory, so a relative `./tesla/...` lands in the wrong place. Commands also
+need `TESLA_COMMAND_PROXY_URL` (`https://tesla-proxy:4443`, the default in the
 profile) — empty means Tesla commands stay unsupported.
 
 ## 4. Environment
@@ -94,10 +107,60 @@ paired, signed commands are disabled with `virtual_key_not_paired`.
 
 ## 7. Sleep and cost
 
-Never poll `vehicle_data` on an asleep car. The planner checks the free vehicle
-endpoint first; a 408 is billed and never retried until the car reports online.
+Never poll `vehicle_data` on an asleep car. The planner asks the free vehicle
+endpoint first and only reads telemetry when the car is actually online, so a
+sleeping car is never woken. A `vehicle_data` call that comes back 408 is still
+billable by Tesla's rules (any status below 500 counts), so the fetch time is
+recorded before the call and the car drops straight to free probes until it
+reports online again.
+
+The scheduler separates two kinds of poll, and the difference is the whole cost
+model:
+
+|               | `state`                    | `vehicle_data`                      |
+| ------------- | -------------------------- | ----------------------------------- |
+| Endpoint      | `GET /vehicles/{vin}`      | `GET /vehicles/{vin}/vehicle_data`  |
+| Cost          | free                       | $0.002 per request                  |
+| Wakes the car | no                         | no, but it keeps an awake car awake |
+| Used for      | every "is it there?" check | live telemetry only                 |
+
+Default cadence, per vehicle:
+
+| Situation                  | Action              | Cadence       |
+| -------------------------- | ------------------- | ------------- |
+| Asleep / offline / unknown | `state`             | 2 min / 5 min |
+| Moving                     | `vehicle_data`      | 60 s          |
+| Charging                   | `vehicle_data`      | 180 s         |
+| Sentry on                  | `vehicle_data`      | 30 min        |
+| Parked, used < 15 min ago  | `vehicle_data`      | 10 min        |
+| Parked, quiet 15–60 min    | `state`             | 10 min        |
+| Parked, quiet > 60 min     | `state` (suspended) | 30 min        |
+| Daily budget spent         | `state`             | 10 min        |
+
+`suspended` is the battery guard as much as the money guard: an online Tesla
+stays awake while it is being polled, so backing off lets it fall asleep on its
+own. The suspension ends on its own — one billed re-check when the timer
+expires, or immediately if the owner opens the app or sends a command.
+
+A hard floor of 60 s between two billed requests applies to every state, so no
+combination of driving, command and re-check can bill more than 60 times an
+hour.
+
+### Daily budget
+
+`TESLA_DAILY_BUDGET_USD` caps billed `vehicle_data` requests per Tesla account
+per UTC day, at $0.002 each. Empty means `0.30`, which is ~150 requests — about
+$9.30 in a 31-day month, inside Tesla's $10 monthly discount. Set `0` to remove
+the cap. The cap is enforced in the telemetry job: once it is reached the car
+stays on free probes (`mode = budget_exhausted`) until the next UTC day.
+
 Wakes ($0.02 each, 3/min/vehicle max) happen only for explicit user commands or
-the explicit Wake control. Estimated cost at default settings is ~$0.34/car/day.
+the explicit Wake control. A month of default one-car use is roughly
+$10.20–$10.50 before the $10 discount, so the credit covers a car that sleeps
+well and is slightly short of one that is driven every day. Tesla's own billing
+limit is the backstop — and mind that exceeding it _disables the app and removes
+Fleet Telemetry configurations permanently_, so set it above what you expect to
+spend rather than at exactly $10.
 
 ## 8. Live acceptance (requires real credentials — blocked locally)
 

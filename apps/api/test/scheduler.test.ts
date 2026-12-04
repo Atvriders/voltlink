@@ -43,3 +43,86 @@ describe('scheduler polling plan', () => {
     expect(idle.nextAt).toBeGreaterThan(driving.nextAt);
   });
 });
+
+describe('parked cars stop costing money and stop staying awake', () => {
+  const park = (idleMin: number, extra: Record<string, unknown> = {}) => ({
+    connectivity: 'online',
+    activity: { status: 'parked', chargingState: 'disconnected', sentryMode: false },
+    lastVehicleDataAt: Date.now() - (idleMin + 1) * 60_000,
+    lastActivityAt: Date.now() - idleMin * 60_000,
+    pendingCommandUntil: null,
+    userActiveUntil: null,
+    suspendedUntil: null,
+    backoffUntil: null,
+    now: Date.now(),
+    ...extra,
+  });
+
+  it('a car used 2 minutes ago is still billed, at the 10-minute idle cadence', () => {
+    const plan = planNextPoll(park(2), DEFAULT_TUNING);
+    expect(plan.action).toBe('vehicle_data');
+    expect(plan.mode).toBe('idle');
+    // >= 9 minutes: 10 min cadence with -10% jitter.
+    expect(plan.nextAt - Date.now()).toBeGreaterThanOrEqual(9 * 60_000);
+  });
+
+  it('after 15 quiet minutes it only gets free connectivity probes', () => {
+    const plan = planNextPoll(park(20), DEFAULT_TUNING);
+    expect(plan.action).toBe('state');
+    expect(plan.mode).toBe('quiet');
+  });
+
+  it('after an hour of quiet it suspends itself and says until when', () => {
+    const plan = planNextPoll(park(65), DEFAULT_TUNING);
+    expect(plan.action).toBe('state');
+    expect(plan.mode).toBe('suspended');
+    expect(plan.suspendUntil).toBeGreaterThan(Date.now() + 25 * 60_000);
+  });
+
+  it('a suspended car is never billed while the suspension runs', () => {
+    for (const mins of [1, 10, 29]) {
+      const plan = planNextPoll({
+        ...park(120, { suspendedUntil: Date.now() + mins * 60_000 }),
+      });
+      expect(plan.action).not.toBe('vehicle_data');
+      expect(plan.mode).toBe('suspended');
+    }
+  });
+
+  it('a car awake again after the suspension gets exactly one billed re-check', () => {
+    const plan = planNextPoll(park(120, { suspendedUntil: Date.now() - 1000 }));
+    expect(plan.action).toBe('vehicle_data');
+    expect(plan.mode).toBe('suspend_recheck');
+  });
+
+  it('a moving car is billed even while a suspension would otherwise apply', () => {
+    const plan = planNextPoll(park(120, { activity: { status: 'driving', speedKmh: 30 } }));
+    expect(plan.mode).toBe('driving');
+  });
+
+  it('charging is detected from the normalised lower-case state', () => {
+    // mapVehicleData emits 'charging'/'starting', not Tesla's 'Charging'.
+    const plan = planNextPoll(park(2, { activity: { chargingState: 'charging' } }));
+    expect(plan.mode).toBe('charging');
+  });
+
+  it('never bills twice inside the minimum spacing, whatever the state', () => {
+    const now = Date.now();
+    const lastFetch = now - 5_000;
+    const freshlyFetched = {
+      ...park(2, { lastVehicleDataAt: lastFetch, now }),
+      activity: { status: 'driving' },
+      // A command would normally poll in 15 s; the floor wins.
+      pendingCommandUntil: now + 30_000,
+    };
+    const plan = planNextPoll(freshlyFetched, DEFAULT_TUNING);
+    expect(plan.action).toBe('vehicle_data');
+    expect(plan.nextAt - lastFetch).toBeGreaterThanOrEqual(DEFAULT_TUNING.minVehicleDataSec * 1000);
+  });
+
+  it('an exhausted daily budget removes billing entirely', () => {
+    const plan = planNextPoll(park(2, { budgetExhausted: true }));
+    expect(plan.action).toBe('state');
+    expect(plan.mode).toBe('budget_exhausted');
+  });
+});

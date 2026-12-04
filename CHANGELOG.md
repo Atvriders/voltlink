@@ -12,6 +12,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the password (`28P01`), naming the two places the password lives, the
   `pgdata` volume that may have been created with an older one, and the
   `down -v` escape hatch — instead of a raw driver dump.
+- Polling a parked car no longer costs money or keeps it awake. The `quiet`
+  branch of the planner was unreachable (the job passed `lastActivityAt = now`
+  on every fetch), so an online parked car was billed at `vehicle_data` every
+  five minutes indefinitely, and `suspendedUntil` was never written, so the
+  suspension could not happen. `lastActivityAt` is now written only when the
+  car is actually driving, charging or in sentry, the quiet window (15 min) and
+  the suspension (60 min) work, and both use the free `/vehicles/{vin}` probe.
+- The planner's charging branch never matched: `mapVehicleData` emits
+  `charging`/`starting`, the planner compared `Charging`/`Starting`.
+- A billed `vehicle_data` fetch is now honoured as a distinct action: `state`
+  plans run the unbilled connectivity probe and read no telemetry, instead of
+  calling `vehicle_data` anyway.
+- An asleep car no longer stays due: the `vehicle_asleep` path wrote no
+  `nextPollAt`, so every scheduler tick re-enqueued it (up to ~2,880 free
+  requests a day per vehicle).
+- `TESLA_DAILY_BUDGET_USD` is enforced. It was parsed and never read; it now
+  caps billed `vehicle_data` requests per account per UTC day (empty ⇒ `0.30`,
+  ≈150 requests; `0` ⇒ unlimited) and drops the car to free probes when spent.
+- A hard floor of 60 s between two billed fetches applies to every plan, so no
+  combination of driving, pending commands and re-checks can bill faster.
+- `docs/TESLA_SETUP.md` §3 claimed the tesla profile mounted the public key and
+  proxy CA into the app roles. It does not; the section now shows the mounts an
+  operator has to add, without which the well-known public-key route 404s.
 
 ## [1.2.0] — 2026-12-03
 

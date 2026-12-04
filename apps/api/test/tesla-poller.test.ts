@@ -174,3 +174,80 @@ describe('408 advances lastVehicleDataAt (P-SLEEP)', () => {
     expect(account.lastError).toContain('Tesla 408');
   });
 });
+
+const billedCalls = () => fake.requests.filter((r) => /\/vehicle_data(\?|$)/.test(r.path)).length;
+
+describe('a parked car stops costing money', () => {
+  it('starts the quiet clock on the first read, so first_fetch terminates', async () => {
+    fake.setConnectivity(providerVehicleId, 'online');
+    await processTelemetryJob({ accountId, vehicleId, providerVehicleId, action: 'vehicle_data' });
+    const st = await prisma.vehiclePollState.findUniqueOrThrow({ where: { vehicleId } });
+    expect(st.lastActivityAt).not.toBeNull();
+    expect(st.mode).toBe('idle');
+  });
+
+  it('20 quiet minutes produce a free probe and zero billed fetches', async () => {
+    await prisma.vehiclePollState.update({
+      where: { vehicleId },
+      data: {
+        lastActivityAt: new Date(Date.now() - 20 * 60_000),
+        lastVehicleDataAt: new Date(Date.now() - 21 * 60_000),
+        suspendedUntil: null,
+      },
+    });
+    const before = billedCalls();
+    await processTelemetryJob({
+      accountId,
+      vehicleId,
+      providerVehicleId,
+      action: 'state',
+    });
+    expect(billedCalls()).toBe(before);
+    const st = await prisma.vehiclePollState.findUniqueOrThrow({ where: { vehicleId } });
+    expect(st.mode).toBe('quiet');
+  });
+
+  it('an hour of quiet suspends the car and records until when', async () => {
+    await prisma.vehiclePollState.update({
+      where: { vehicleId },
+      data: { lastActivityAt: new Date(Date.now() - 65 * 60_000) },
+    });
+    const before = billedCalls();
+    await processTelemetryJob({ accountId, vehicleId, providerVehicleId, action: 'state' });
+    expect(billedCalls()).toBe(before);
+    const st = await prisma.vehiclePollState.findUniqueOrThrow({ where: { vehicleId } });
+    expect(st.mode).toBe('suspended');
+    expect(st.suspendedUntil).not.toBeNull();
+    expect(st.suspendedUntil!.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it('the daily allowance turns a billed fetch into a free probe', async () => {
+    process.env.TESLA_DAILY_BUDGET_USD = '0.004'; // => 2 device_data requests
+    try {
+      const day = new Date();
+      day.setUTCHours(0, 0, 0, 0);
+      await prisma.providerUsageDaily.deleteMany({ where: { accountId } });
+      await prisma.providerUsageDaily.create({
+        data: { accountId, day, category: 'device_data', count: 2 },
+      });
+      await prisma.vehiclePollState.update({
+        where: { vehicleId },
+        data: { suspendedUntil: null, lastActivityAt: new Date(), connectivity: 'online' },
+      });
+      fake.setConnectivity(providerVehicleId, 'online');
+      const before = billedCalls();
+      await processTelemetryJob({
+        accountId,
+        vehicleId,
+        providerVehicleId,
+        action: 'vehicle_data',
+      });
+      expect(billedCalls()).toBe(before); // over budget: nothing billed
+      const st = await prisma.vehiclePollState.findUniqueOrThrow({ where: { vehicleId } });
+      expect(st.mode).toBe('budget_exhausted');
+    } finally {
+      delete process.env.TESLA_DAILY_BUDGET_USD;
+      await prisma.providerUsageDaily.deleteMany({ where: { accountId } });
+    }
+  });
+});

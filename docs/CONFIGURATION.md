@@ -48,12 +48,17 @@ directly.
 
 ## Providers
 
-| Variable                                 | Description                                                |
-| ---------------------------------------- | ---------------------------------------------------------- |
-| `TESLA_CLIENT_ID`, `TESLA_CLIENT_SECRET` | Official Tesla Fleet API OAuth credentials                 |
-| `TESLA_REDIRECT_URI`                     | OAuth callback URL, must match the Tesla developer console |
-| `TESLA_BASE_URL`                         | Fleet API base URL (region-dependent default)              |
-| `TESSIE_BASE_URL`                        | Optional Tessie API base URL                               |
+| Variable                                 | Description                                                                                                                                            |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `TESLA_CLIENT_ID`, `TESLA_CLIENT_SECRET` | Official Tesla Fleet API OAuth credentials                                                                                                             |
+| `TESLA_REDIRECT_URI`                     | OAuth callback URL, must match the Tesla developer console                                                                                             |
+| `TESLA_BASE_URL`                         | Fleet API base URL (region-dependent default)                                                                                                          |
+| `TESLA_DAILY_BUDGET_USD`                 | Billed `vehicle_data` requests allowed per day, per Tesla account. Empty ⇒ `0.30` (≈150 requests, inside Tesla's $10 monthly credit). `0` ⇒ unlimited. |
+| `TESSIE_BASE_URL`                        | Optional Tessie API base URL                                                                                                                           |
+
+`TESLA_DAILY_BUDGET_USD` is a hard stop, not a warning: once the allowance is
+spent the scheduler keeps working on free connectivity probes and stops reading
+live telemetry until the next UTC day. See [Tesla setup](TESLA_SETUP.md) §7.
 
 See [Tesla setup](TESLA_SETUP.md) and [Tessie](OPTIONAL_TESSIE_PROVIDER.md).
 

@@ -62,6 +62,10 @@ export interface CommandDispatchResult {
   errorMessage?: string;
 }
 
+export interface ConnectivityProbe {
+  connectivity: 'online' | 'asleep' | 'offline' | 'unknown';
+}
+
 export interface VehicleProvider {
   id: ProviderId;
   /** Human-readable readiness checks for the diagnostics page. */
@@ -70,6 +74,13 @@ export interface VehicleProvider {
   ): Promise<{ ok: boolean; checks: { name: string; ok: boolean; detail: string }[] }>;
   listVehicles(ctx: ProviderContext): Promise<ProviderVehicleDescriptor[]>;
   fetchState(ctx: ProviderContext, providerVehicleId: string): Promise<FetchStateResult>;
+  /**
+   * FREE connectivity-only probe, when the provider has one. Never wakes the
+   * car and is never billed, so the scheduler can keep watching a parked car
+   * without costing money or preventing it from sleeping. Providers without
+   * one fall back to fetchState.
+   */
+  fetchConnectivity?(ctx: ProviderContext, providerVehicleId: string): Promise<ConnectivityProbe>;
   /** Dispatch a command to the provider. Never throws for provider-level rejections. */
   sendCommand(
     ctx: ProviderContext,

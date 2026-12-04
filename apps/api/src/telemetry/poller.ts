@@ -9,6 +9,7 @@ import { getProvider } from '../providers/registry';
 import { buildContext } from '../providers/registry';
 import { seededRng, hashString } from '../providers/types';
 import { planNextPoll, DEFAULT_TUNING } from './teslaPollPlanner';
+import type { Prisma } from '@prisma/client';
 
 const TICK_MS = 15_000;
 const MAX_FETCHES_PER_ACCOUNT_PER_MINUTE = 8;
@@ -192,8 +193,64 @@ export async function processTelemetryJob(payload: {
   if (account.status !== 'connected' && account.status !== 'reauth_required') return;
   // L1615: production-provider jobs never touch demo accounts or demo vehicles.
   if (account.demo || (vehicle.demo && account.provider !== 'demo')) return;
+
+  const pollState = await prisma.vehiclePollState.findUnique({
+    where: { vehicleId: vehicle.id },
+  });
+  const now = Date.now();
+  const ctx = await buildContext(account);
+  const provider = getProvider(account.provider);
+
+  // The daily allowance is on BILLED device_data fetches, per Tesla developer
+  // account, because that is how Tesla bills. Once it is spent the job drops
+  // to the free probe: the owner keeps a working app, the bill stops growing.
+  let action = payload.action ?? 'vehicle_data';
+  let budgetExhausted = false;
+  if (action === 'vehicle_data') {
+    const cap = await deviceDataAllowancePerDay();
+    if (cap !== null && (await deviceDataUsedToday(account.id)) >= cap) {
+      action = 'state';
+      budgetExhausted = true;
+    }
+  }
+
+  // A free probe is only possible where the provider offers one. Tesla's is
+  // GET /vehicles/{vin}: unbilled, and it does not wake the car.
+  if (action === 'state' && provider.fetchConnectivity) {
+    try {
+      const probe = await provider.fetchConnectivity(ctx, payload.providerVehicleId);
+      const plan = planNextPoll({
+        connectivity: probe.connectivity,
+        // A free probe reads no telemetry, so it has no live activity to act
+        // on. Passing the last snapshot here would let a stale "driving" keep
+        // billing forever.
+        activity: null,
+        lastVehicleDataAt: pollState?.lastVehicleDataAt?.getTime() ?? null,
+        lastActivityAt: pollState?.lastActivityAt?.getTime() ?? null,
+        pendingCommandUntil: pollState?.pendingCommandUntil?.getTime() ?? null,
+        userActiveUntil: pollState?.userActiveUntil?.getTime() ?? null,
+        suspendedUntil: pollState?.suspendedUntil?.getTime() ?? null,
+        backoffUntil: pollState?.backoffUntil?.getTime() ?? null,
+        budgetExhausted,
+        now,
+      });
+      await writePollState(vehicle.id, {
+        connectivity: probe.connectivity,
+        nextPollAt: new Date(plan.nextAt),
+        nextAction: plan.action,
+        mode: plan.mode,
+        ...suspendField(plan.suspendUntil),
+      });
+      poller.recordSuccess(account.id);
+      return;
+    } catch (err) {
+      await poller.recordFailure(account.id, (err as Error).message);
+      return;
+    }
+  }
+
   // P-SLEEP: record the vehicle_data time BEFORE the call, so 408s count.
-  if (payload.action !== 'state') {
+  if (action !== 'state') {
     await prisma.vehiclePollState.upsert({
       where: { vehicleId: vehicle.id },
       update: { lastVehicleDataAt: new Date() },
@@ -201,8 +258,6 @@ export async function processTelemetryJob(payload: {
     });
   }
   try {
-    const ctx = await buildContext(account);
-    const provider = getProvider(account.provider);
     const t0 = Date.now();
     const result = await provider.fetchState(ctx, payload.providerVehicleId);
     metricObserve(METRICS.providerFetchMs, Date.now() - t0);
@@ -233,35 +288,38 @@ export async function processTelemetryJob(payload: {
           : st.status === 'unknown' || !st.status
             ? 'unknown'
             : 'online';
+    // `lastActivityAt` means "the car was doing something worth polling for" —
+    // NOT "we polled it". Advancing it on every fetch is what previously made
+    // the sleep window unreachable.
+    const activity = st as Record<string, unknown>;
+    const busy = isBusy(activity);
+    // The first successful read also starts the quiet clock, so a car that was
+    // already parked when it was added does not sit in first_fetch forever.
+    const lastActivityAtMs =
+      busy || pollState?.lastActivityAt == null ? now : pollState.lastActivityAt.getTime();
     const plan = planNextPoll(
       {
         connectivity,
-        activity: ((st as Record<string, unknown>).activity ?? st) as Record<string, unknown>,
+        activity,
         lastVehicleDataAt: Date.now(),
-        lastActivityAt: Date.now(),
-        pendingCommandUntil: null,
-        userActiveUntil: null,
-        suspendedUntil: null,
-        backoffUntil: null,
-        now: Date.now(),
+        lastActivityAt: lastActivityAtMs,
+        pendingCommandUntil: pollState?.pendingCommandUntil?.getTime() ?? null,
+        userActiveUntil: pollState?.userActiveUntil?.getTime() ?? null,
+        suspendedUntil: pollState?.suspendedUntil?.getTime() ?? null,
+        backoffUntil: pollState?.backoffUntil?.getTime() ?? null,
+        budgetExhausted,
+        now,
       },
       DEFAULT_TUNING,
     );
-    await prisma.vehiclePollState.upsert({
-      where: { vehicleId: vehicle.id },
-      update: {
-        connectivity,
-        nextPollAt: new Date(plan.nextAt),
-        nextAction: plan.action,
-        mode: plan.mode,
-      },
-      create: {
-        vehicleId: vehicle.id,
-        connectivity,
-        nextPollAt: new Date(plan.nextAt),
-        nextAction: plan.action,
-        mode: plan.mode,
-      },
+    await writePollState(vehicle.id, {
+      connectivity,
+      activity: activity as Prisma.InputJsonValue,
+      nextPollAt: new Date(plan.nextAt),
+      nextAction: plan.action,
+      mode: plan.mode,
+      lastActivityAt: new Date(lastActivityAtMs),
+      ...suspendField(plan.suspendUntil),
     });
   } catch (err) {
     const msg = (err as Error).message;
@@ -274,8 +332,104 @@ export async function processTelemetryJob(payload: {
           data: { freshness: 'stale', state: { ...snap, freshness: 'stale', status: 'asleep' } },
         });
       }
+      // The car said no: schedule the next free probe. Without this the row
+      // stayed due and every scheduler tick re-enqueued the same vehicle.
+      const plan = planNextPoll(
+        {
+          connectivity: 'asleep',
+          activity: null,
+          lastVehicleDataAt: pollState?.lastVehicleDataAt?.getTime() ?? null,
+          lastActivityAt: pollState?.lastActivityAt?.getTime() ?? null,
+          pendingCommandUntil: null,
+          userActiveUntil: null,
+          suspendedUntil: null,
+          backoffUntil: null,
+          budgetExhausted,
+          now,
+        },
+        DEFAULT_TUNING,
+      );
+      await writePollState(vehicle.id, {
+        connectivity: 'asleep',
+        nextPollAt: new Date(plan.nextAt),
+        nextAction: plan.action,
+        mode: plan.mode,
+      });
       return;
     }
     await poller.recordFailure(account.id, msg);
   }
+}
+
+/**
+ * Did this snapshot show the car actually doing something? Driving, charging
+ * and sentry are the three states where live data is worth paying for (sentry
+ * because the car is awake anyway).
+ */
+function isBusy(activity: Record<string, unknown>): boolean {
+  const charging = String(activity.chargingState ?? '').toLowerCase();
+  return (
+    activity.status === 'driving' ||
+    activity.shift_state === 'D' ||
+    activity.shift_state === 'R' ||
+    activity.shift_state === 'N' ||
+    Number(activity.speedKmh ?? 0) > 0 ||
+    charging === 'charging' ||
+    charging === 'starting' ||
+    activity.sentryMode === true
+  );
+}
+
+function suspendField(suspendUntil: number | null | undefined): {
+  suspendedUntil?: Date | null;
+} {
+  if (suspendUntil === undefined) return {};
+  if (suspendUntil === null) return { suspendedUntil: null };
+  return { suspendedUntil: new Date(suspendUntil) };
+}
+
+async function writePollState(
+  vehicleId: string,
+  data: {
+    connectivity?: string;
+    activity?: Prisma.InputJsonValue;
+    nextPollAt?: Date;
+    nextAction?: string;
+    mode?: string;
+    lastActivityAt?: Date;
+    suspendedUntil?: Date | null;
+  },
+): Promise<void> {
+  await prisma.vehiclePollState.upsert({
+    where: { vehicleId },
+    update: data,
+    create: { vehicleId, ...data },
+  });
+}
+
+/** $0.002 is Tesla's list price for one device_data request. */
+const USD_PER_DEVICE_DATA = 0.002;
+/** ~$9.30 a month, so one car stays inside Tesla's $10 monthly discount. */
+const DEFAULT_DAILY_BUDGET_USD = 0.3;
+
+/**
+ * Billed device_data requests allowed per account per day, from
+ * TESLA_DAILY_BUDGET_USD. Empty ⇒ the safe default; 0 ⇒ unlimited.
+ */
+async function deviceDataAllowancePerDay(): Promise<number | null> {
+  const { teslaConfig } = await import('../providers/tesla/config');
+  const configured = teslaConfig().dailyBudgetUsd;
+  const usd = configured === undefined ? DEFAULT_DAILY_BUDGET_USD : configured;
+  if (!Number.isFinite(usd) || usd <= 0) return null;
+  return Math.max(1, Math.floor(usd / USD_PER_DEVICE_DATA));
+}
+
+async function deviceDataUsedToday(accountId: string): Promise<number> {
+  const day = new Date();
+  day.setUTCHours(0, 0, 0, 0);
+  const row = await prisma.providerUsageDaily.findUnique({
+    where: { accountId_day_category: { accountId, day, category: 'device_data' } },
+    select: { count: true },
+  });
+  return row?.count ?? 0;
 }
