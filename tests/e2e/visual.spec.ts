@@ -440,23 +440,25 @@ test('onboarding welcome', async ({ page }) => {
 
 test('webgl loading state holds the GLB and shows data-asset-state=loading', async ({ page }) => {
   await freezeClock(page);
-  // Guide 08 §11 state #7: the GLB request is held open forever.
-  //
-  // Two things were wrong here and both made this test a race that passed for
-  // the wrong reason:
-  //   1. the route was registered AFTER `registerWithDemoFleet`, so any GLB the
-  //      earlier navigations loaded was already done;
-  //   2. the pattern was `**/assets/models/*.glb`, which matches nothing. The
-  //      viewer resolves its model from the asset manifest, and the served URL
-  //      is `/3d/<name>.<hash>.glb` (`/assets/models/…` is only the fallback for
-  //      a name the manifest does not carry). Nothing was ever held: the
-  //      assertion simply saw `loading` while the real request was in flight,
-  //      and failed on a fast runner once the model arrived first
-  //      (run 47282313467: `data-asset-state="glb"`).
-  // Held from the very first navigation and on every GLB URL, no model in this
-  // test can ever finish loading.
-  await page.route('**/*.glb', () => {});
   await registerWithDemoFleet(page);
+  // Guide 08 §11 state #7: the model is fetched but never arrives.
+  //
+  // The component preflights the model with `fetch(url, {method:'HEAD'})` and
+  // only a successful HEAD enables the GLB path at all:
+  //   data-asset-state = useGlb ? (glbLoaded ? 'glb' : 'loading') : 'fallback'
+  // So there are exactly three behaviours a route can produce here:
+  //   - hold HEAD too   → assetOk never true → `fallback` (run 47288879013)
+  //   - hold nothing    → `loading` only until the GET lands, then `glb`
+  //                       (that race is why run 47282313467 failed: the model
+  //                       arrived before the assertion, and the old pattern
+  //                       `**/assets/models/*.glb` matched no request at all)
+  //   - pass HEAD, hold the GET → `loading` and nothing else, which is the
+  //                       state this test exists to photograph
+  // The URL is `/3d/<name>.<hash>.glb` — the manifest's, not the
+  // `/assets/models/…` fallback path.
+  await page.route('**/3d/*.glb', async (route) => {
+    if (route.request().method() !== 'GET') await route.continue();
+  });
   await page.goto('/showroom');
   const viewer = page.locator('[data-testid="vehicle-viewer"]').first();
   await expect(viewer).toBeVisible({ timeout: 30000 });
