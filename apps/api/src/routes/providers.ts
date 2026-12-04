@@ -279,8 +279,10 @@ providersRouter.get(
         entityId: 'tesla',
         details: { reason },
       });
-      const code = err instanceof TeslaApiError ? err.category : 'exchange_failed';
-      res.redirect(`${env.PUBLIC_URL}/providers?tesla_error=${encodeURIComponent(code)}`);
+      // The query code stays `exchange_failed`: it is the SPA's contract and
+      // what Z-TESLASTATE asserts, and the category is not for the URL. The
+      // actionable part is the log line and the audit row above.
+      res.redirect(`${env.PUBLIC_URL}/providers?tesla_error=exchange_failed`);
     }
   },
 );

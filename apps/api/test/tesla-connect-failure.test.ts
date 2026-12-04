@@ -15,10 +15,19 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 // values the authorize route checks have to be set before the imports run —
 // which is what vi.hoisted is for. The two URLs are read lazily by
 // teslaConfig() and are pointed at the fake in beforeAll instead.
-vi.hoisted(() => {
-  process.env.TESLA_CLIENT_ID = 'test-client';
-  process.env.TESLA_CLIENT_SECRET = 'test-secret';
-  process.env.TESLA_REDIRECT_URI = 'http://127.0.0.1:3110/api/v1/providers/tesla/callback';
+const RESTORE = vi.hoisted(() => {
+  const keys = ['TESLA_CLIENT_ID', 'TESLA_CLIENT_SECRET', 'TESLA_REDIRECT_URI'] as const;
+  const before: Record<string, string | undefined> = {};
+  for (const k of keys) {
+    before[k] = process.env[k];
+    process.env[k] =
+      k === 'TESLA_REDIRECT_URI'
+        ? 'http://127.0.0.1:3110/api/v1/providers/tesla/callback'
+        : k === 'TESLA_CLIENT_ID'
+          ? 'test-client'
+          : 'test-secret';
+  }
+  return before;
 });
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -59,11 +68,23 @@ beforeAll(async () => {
 afterAll(async () => {
   await new Promise<void>((resolve) => app.close(() => resolve()));
   await new Promise<void>((resolve) => fake.close(() => resolve()));
+  // vitest isolates modules per file but NOT process.env: without this, every
+  // later file in the same fork inherits "Tesla is configured" and speaks to a
+  // fake that is already closed. webhooks.test.ts's OAuth-state test asserts the
+  // generic exchange_failed code, which only happens when nothing is configured
+  // — it failed in run 47385230362 for exactly this reason.
+  for (const [k, v] of Object.entries(RESTORE)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  for (const k of ['TESLA_TOKEN_URL', 'TESLA_AUTHORIZE_URL', 'TESLA_FLEET_BASE_NA']) {
+    delete process.env[k];
+  }
   await prisma.$disconnect();
 });
 
 describe('a failed Tesla connect leaves a trace (B5)', () => {
-  it('redirects with the category, audits the failure, and logs Tesla’s status', async () => {
+  it('keeps the redirect code, audits the failure, and logs Tesla’s status', async () => {
     const user = await prisma.user.create({
       data: {
         email: `b5-${Date.now()}-${randomId()}@example.invalid`,
@@ -109,10 +130,9 @@ describe('a failed Tesla connect leaves a trace (B5)', () => {
       );
       expect(cb.status).toBe(302);
       const location = String(cb.headers.location ?? '');
-      expect(location).toContain('tesla_error=');
-      // The old code always said exchange_failed; the category is the useful
-      // part and Tesla's 400 is classified.
-      expect(location).not.toContain('tesla_error=exchange_failed');
+      // The URL keeps the contract it had (the SPA and Z-TESLASTATE depend on
+      // it); the category is what the log line and the audit row carry.
+      expect(location).toContain('tesla_error=exchange_failed');
 
       // 3) one log line, with the status, and no secret in it.
       const lines = warn.mock.calls.map((c) => String(c[0]));
