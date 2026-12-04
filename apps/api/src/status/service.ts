@@ -4,7 +4,6 @@
 import { prisma, query } from '../core/db';
 import { getQueue } from '../core/queue';
 import { env } from '../core/env';
-import { poller } from '../telemetry/poller';
 import { getSetting } from '../core/settings';
 import { sseCount } from '../core/sse';
 import { demoClockIsFrozen, demoClockNow } from '../core/demoClock';
@@ -110,22 +109,49 @@ export async function checkComponent(key: string): Promise<CheckResult> {
           : 'No worker beat recently; workers may be down.',
       };
     }
-    case 'scheduler':
+    case 'scheduler': {
+      // I-STATUSBEAT: the scheduler writes `schedulerBeat` every minute. Asking
+      // `poller.isRunning()` was wrong in every process but the scheduler —
+      // runStatusChecks also runs in web and in the status server, which have
+      // no poller, so they wrote major_outage at every boot and flapped hourly.
+      const beat = await getSetting('schedulerBeat').catch(() => null);
+      const ageMs = beat === null ? Infinity : Date.now() - Number(beat);
+      const active = Number.isFinite(ageMs) && ageMs < 180_000;
       return {
-        ok: poller.isRunning() || env.NODE_ENV === 'test',
+        ok: active,
         latencyMs: latency(),
-        detail: poller.isRunning()
-          ? 'Scheduler loop active.'
-          : 'Scheduler not running in this process.',
+        detail: active
+          ? 'Scheduler beat is current.'
+          : beat === null
+            ? 'The scheduler has never written a beat.'
+            : `Last scheduler beat ${Math.round(ageMs / 1000)} s ago.`,
       };
+    }
     case 'telemetry': {
-      const fresh = await prisma.vehicleSnapshot.findFirst({
-        where: { fetchedAt: { gt: new Date(Date.now() - 15 * 60000) } },
+      // A snapshot proves nothing about the poller: a new install has none, and
+      // a parked, asleep, quiet or suspended car is BY DESIGN not being read.
+      // The failure this probe exists for is a due poll that never ran, so it
+      // asks exactly that.
+      if (!env.POLLER_ENABLED) {
+        return { ok: true, latencyMs: latency(), detail: 'Polling paused by configuration.' };
+      }
+      const vehicles = await prisma.vehicle.count({ where: { active: true } });
+      if (vehicles === 0) {
+        return { ok: true, latencyMs: latency(), detail: 'No vehicles to poll yet.' };
+      }
+      const overdue = await prisma.vehiclePollState.count({
+        where: {
+          nextPollAt: { lt: new Date(Date.now() - 5 * 60_000) },
+          vehicle: { active: true },
+        },
       });
       return {
-        ok: !!fresh,
+        ok: overdue === 0,
         latencyMs: latency(),
-        detail: fresh ? 'Telemetry current.' : 'No snapshot younger than 15 minutes.',
+        detail:
+          overdue === 0
+            ? `${vehicles} vehicle(s) on the polling schedule.`
+            : `${overdue} vehicle(s) overdue by more than 5 minutes.`,
       };
     }
     case 'commands': {
