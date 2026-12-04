@@ -10,6 +10,7 @@ import { buildContext } from '../providers/registry';
 import { seededRng, hashString } from '../providers/types';
 import { planNextPoll, DEFAULT_TUNING } from './teslaPollPlanner';
 import { duePollableNow } from './pollable';
+import { TeslaApiError } from '../providers/tesla/classify';
 import type { Prisma } from '@prisma/client';
 
 const TICK_MS = 15_000;
@@ -246,7 +247,7 @@ export async function processTelemetryJob(payload: {
       poller.recordSuccess(account.id);
       return;
     } catch (err) {
-      await poller.recordFailure(account.id, (err as Error).message);
+      await poller.recordFailure(account.id, providerFailureMessage(err));
       return;
     }
   }
@@ -359,8 +360,30 @@ export async function processTelemetryJob(payload: {
       });
       return;
     }
-    await poller.recordFailure(account.id, msg);
+    await poller.recordFailure(account.id, providerFailureMessage(err));
   }
+}
+
+/**
+ * What to put in `providerAccount.lastError` when a fetch fails.
+ *
+ * Review B8: this used to be `err.message`, which for a Tesla error is
+ * "Tesla 412 partner_not_registered" — accurate, unexplained, and no help at
+ * all to the person reading the Providers page. A 412 has exactly one cause on
+ * a self-hosted install and exactly one fix, so the message says both, and
+ * keeps Tesla's own text after it.
+ */
+export function providerFailureMessage(err: unknown): string {
+  if (err instanceof TeslaApiError) {
+    if (err.status === 412 || err.category === 'partner_not_registered') {
+      return (
+        'this install is not registered with Tesla in this region — Providers → Register with Tesla' +
+        (err.detail ? ` (Tesla: ${err.detail})` : '')
+      ).slice(0, 500);
+    }
+    return `${err.message}${err.detail ? `: ${err.detail}` : ''}`.slice(0, 500);
+  }
+  return (err instanceof Error ? err.message : String(err)).slice(0, 500);
 }
 
 /**
