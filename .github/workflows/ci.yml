@@ -1396,7 +1396,37 @@ jobs:
           cp ../docker-compose.yml .
           grep -q '^  PUBLIC_URL: https://voltlink.example.com$' docker-compose.yml \
             || { echo '::error::the compose file no longer ships a non-localhost PUBLIC_URL'; exit 1; }
-          if docker compose -p voltlink-e up -d --pull never --wait > /tmp/upgrade-e-refuse.log 2>&1; then
+          # An IMAGE-ONLY overlay. The shared CI overlay would do the same job
+          # but also pins web.PUBLIC_URL to localhost, which is the one thing
+          # this case exists to avoid. Without any overlay the documented
+          # `docker compose run --rm secrets rotate` pulls the image: the base
+          # file sets `pull_policy: always`, `run` honours it, and `up --pull
+          # never` does not reach that command — run 47389590304 pulled the
+          # published v1.2.0 and died on "unknown role 'secrets'", because that
+          # release has no secrets service at all.
+          cat > docker-compose.case-e.yml <<'YAML'
+          services:
+            secrets:
+              image: voltlink:ci
+              pull_policy: never
+            migrate:
+              image: voltlink:ci
+              pull_policy: never
+            web:
+              image: voltlink:ci
+              pull_policy: never
+            worker:
+              image: voltlink:ci
+              pull_policy: never
+            scheduler:
+              image: voltlink:ci
+              pull_policy: never
+            status:
+              image: voltlink:ci
+              pull_policy: never
+          YAML
+          printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.case-e.yml\n' > .env
+          if docker compose -p voltlink-e up -d --wait > /tmp/upgrade-e-refuse.log 2>&1; then
             echo '::error::the tunnel-named upgrade started on the adopted published defaults'
             docker compose -p voltlink-e logs --no-color --tail=40 web || true
             exit 1
