@@ -1290,7 +1290,9 @@ jobs:
 
   promote:
     runs-on: ubuntu-latest
-    needs: [publish, verify-published]
+    # Review 2.4: `latest` moved on two runs where upgrade-smoke was red. It is
+    # only "latest" if every job that proves the image agrees.
+    needs: [publish, verify-published, upgrade-smoke, backup-restore]
     # latest only from main; version tags are the tag-release job's business
     # (C5.8).
     if: github.event_name == 'push' && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main'
