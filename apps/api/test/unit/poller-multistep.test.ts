@@ -216,8 +216,8 @@ describe('POLL-01/POLL-02: a day of polling', () => {
   it('POLL-01: no two consecutive plans are a suspension re-check', () => {
     const day = simulate(DRIVES);
     for (let i = 1; i < day.steps.length; i++) {
-      const prev = day.steps[i - 1];
-      const cur = day.steps[i];
+      const prev = day.steps[i - 1]!;
+      const cur = day.steps[i]!;
       expect(
         prev.mode === 'suspend_recheck' && cur.mode === 'suspend_recheck',
         `consecutive re-checks at ${Math.round((cur.t - T0) / MIN)} min`,
