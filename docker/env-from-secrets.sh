@@ -67,5 +67,14 @@ voltlink_load_secrets() {
     DATABASE_URL="postgresql://voltlink:$(cat "$secrets_dir/postgres_password")@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-voltlink}"
     export DATABASE_URL
   fi
+  # VOLTLINK_DATABASE_URL is the compose file's "use an external database"
+  # switch, and it has to be copied: core/db.ts, prisma/schema.prisma and the
+  # healthcheck probe all read DATABASE_URL, so setting only this one left the
+  # app with no database at all (review 2.8). An explicitly set DATABASE_URL
+  # still wins, because that is what a debugger or a `docker run -e` would use.
+  if [ -z "${DATABASE_URL:-}" ] && [ -n "${VOLTLINK_DATABASE_URL:-}" ]; then
+    DATABASE_URL="$VOLTLINK_DATABASE_URL"
+    export DATABASE_URL
+  fi
   return 0
 }

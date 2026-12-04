@@ -189,11 +189,23 @@ describe('docker/entrypoint.sh — the secrets volume', () => {
     expect(env.DATABASE_URL).toBeUndefined();
   });
 
-  it('leaves an external database URL alone', () => {
+  it('uses VOLTLINK_DATABASE_URL for an external database (review 2.8)', () => {
+    // The compose file advertises VOLTLINK_DATABASE_URL as "an external
+    // database instead of the bundled one", and core/db.ts, Prisma and the
+    // healthcheck probe all read DATABASE_URL. Nothing copied it, so setting
+    // it used to leave the app with no database at all.
     const { env } = boot('web', freshVolume, {
       VOLTLINK_DATABASE_URL: 'postgresql://elsewhere:5432/voltlink',
     });
-    expect(env.DATABASE_URL).toBeUndefined();
+    expect(env.DATABASE_URL).toBe('postgresql://elsewhere:5432/voltlink');
+  });
+
+  it('lets an explicit DATABASE_URL win over both sources', () => {
+    const { env } = boot('web', freshVolume, {
+      DATABASE_URL: 'postgresql://explicit:5432/voltlink',
+      VOLTLINK_DATABASE_URL: 'postgresql://elsewhere:5432/voltlink',
+    });
+    expect(env.DATABASE_URL).toBe('postgresql://explicit:5432/voltlink');
   });
 });
 

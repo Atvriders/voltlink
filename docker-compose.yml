@@ -124,7 +124,9 @@ x-voltlink-environment: &app_env
   VL_ROLE: ''
   # A local CA (the Tesla proxy's) when one is in use.
   NODE_EXTRA_CA_CERTS: ''
-  # An external database instead of the bundled one; the password file wins.
+  # An external database instead of the bundled one. Empty means "use the
+  # postgres service above and the password in the secrets volume"; setting it
+  # skips that password entirely.
   VOLTLINK_DATABASE_URL: ''
 
 x-voltlink-common: &voltlink
