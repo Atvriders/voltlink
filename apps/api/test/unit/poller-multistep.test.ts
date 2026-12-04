@@ -75,14 +75,15 @@ function busy(activity: Record<string, unknown>): boolean {
 function simulate(
   drives: [number, number][],
   wakeLeadMin = 0,
-  opts: { alwaysOnline?: boolean } = {},
+  opts: { alwaysOnline?: boolean; sentry?: boolean } = {},
 ): Day {
+  const parkedActivity = opts.sentry === true ? { ...PARKED, sentryMode: true } : PARKED;
   const driving = (t: number) => drives.some(([s, e]) => t >= s * MIN && t < e * MIN);
   const waking = (t: number) => drives.some(([s]) => t >= (s - wakeLeadMin) * MIN && t < s * MIN);
   const base = { pendingCommandUntil: null, userActiveUntil: null, backoffUntil: null };
   const row: Row = {
     connectivity: 'online',
-    activity: PARKED,
+    activity: parkedActivity,
     lastVehicleDataAt: null,
     lastActivityAt: null,
     suspendedUntil: null,
@@ -161,7 +162,7 @@ function simulate(
       ? (row.activity ?? PARKED)
       : driving(t)
         ? { status: 'driving', shift_state: 'D', speedKmh: 50 }
-        : PARKED;
+        : parkedActivity;
     if (!asleep) lastKeepAwake = t;
     if (busy(activity) || row.lastActivityAt === null) row.lastActivityAt = now;
     // The job re-plans after the fetch and writes the row.
@@ -274,21 +275,76 @@ describe('POLL-01/POLL-02: a day of polling', () => {
   // awake while parked is only read at the 30-minute re-check. That is a
   // behaviour change from v1.2.0, which read an awake car every 5 minutes, so
   // it is pinned here: the bound cannot silently get worse.
-  it('POLL-01: an always-online car is read within one suspension plus one probe', () => {
+  // The cadences TESLA_SETUP §7 and the CHANGELOG's "Changed" line describe,
+  // as LITERALS. The bound below is computed from these, not from
+  // DEFAULT_TUNING: a bound written in the constant it is meant to pin moves
+  // with the constant and proves nothing — widening suspendSec to 45 minutes
+  // left the earlier version of this test green.
+  //
+  // If one of these has to change, it is an owner decision (review 5.1): the
+  // cost table in review 2.7 is the argument for 30 minutes.
+  const SUSPEND_SEC = 30 * 60;
+  const ASLEEP_SEC = 2 * 60;
+  const SENTRY_SEC = 30 * 60;
+
+  it('POLL-01: the awake-car cadence is the documented one', () => {
+    expect(DEFAULT_TUNING.suspendSec).toBe(SUSPEND_SEC);
+    expect(DEFAULT_TUNING.sentrySec).toBe(SENTRY_SEC);
+    expect(DEFAULT_TUNING.asleepSec).toBe(ASLEEP_SEC);
+    // The free probe is free in both senses: it neither bills nor keeps the
+    // car awake, so it must stay faster than the billed re-check.
+    expect(DEFAULT_TUNING.asleepSec).toBeLessThan(DEFAULT_TUNING.suspendSec);
+  });
+
+  it('POLL-01: an always-online car is read at most once per suspension plus one probe', () => {
     const day = simulate([], 0, { alwaysOnline: true });
-    // One re-check per suspension, with up to 10% jitter, plus the free probe
-    // that notices the car is still there.
-    const boundSec = DEFAULT_TUNING.suspendSec * 1.1 + DEFAULT_TUNING.asleepSec;
+    // The invariant, and the reason the earlier version of this test was
+    // vacuous: a drive start is not an event the planner can see. An
+    // always-online car is never "woken", so nothing happens at the drive's
+    // first tick — the drive is DETECTED by the next scheduled read. A
+    // "first read after the drive" assertion therefore passes whenever a
+    // cadence read happens to land just after the drive start; it stayed
+    // green with the suspension widened to 45 minutes.
+    //
+    // What the review's table actually measures is the gap between reads, so
+    // that is what is pinned: one billed re-check per suspension, ±10 %
+    // jitter, plus the free probe that decides whether to read at all.
+    // Steady state only: the first 90 minutes are the idle window followed by
+    // the initial `suspendMin` suspension, which is a warm-up, not the cadence.
+    const window = day.billedAt.filter((t) => t >= 120 * MIN && t < 12 * 60 * MIN);
+    expect(window.length).toBeGreaterThan(10);
+    const gaps = window.slice(1).map((t, i) => (t - window[i]!) / 1000);
+    const boundSec = SUSPEND_SEC * 1.1 + ASLEEP_SEC;
+    expect(
+      Math.max(...gaps),
+      `longest gap ${Math.round(Math.max(...gaps) / 60)} min (bound ${Math.round(boundSec / 60)} min)`,
+    ).toBeLessThanOrEqual(boundSec);
+    // And the drive is still seen: every drive has a billed read after it.
     for (const at of [180, 840]) {
       const first = day.billedAt.find((t) => t >= at * MIN);
       expect(first, `no billed read after ${at / 60}h`).toBeDefined();
-      const waited = (first! - at * MIN) / 1000;
-      expect(
-        waited,
-        `drive at ${at / 60}h was read after ${Math.round(waited / 60)} min ` +
-          `(bound ${Math.round(boundSec / 60)} min for a car that never sleeps)`,
-      ).toBeLessThanOrEqual(boundSec);
     }
+  });
+
+  it('POLL-01: a Sentry car is read at most once per Sentry interval', () => {
+    // A "first read after the drive" bound proves nothing for a Sentry car:
+    // the drive's first tick already takes the Sentry branch and reads
+    // immediately, so the assertion passed even with the interval doubled.
+    // The property that is actually true — and that the review's table
+    // depends on — is the CADENCE: a parked Sentry car is read once per
+    // sentrySec, and never more often, while it is awake anyway.
+    const day = simulate([], 0, { alwaysOnline: true, sentry: true });
+    // Steady state only: the first 90 minutes are the idle window followed by
+    // the initial `suspendMin` suspension, which is a warm-up, not the cadence.
+    const window = day.billedAt.filter((t) => t >= 120 * MIN && t < 12 * 60 * MIN);
+    expect(window.length).toBeGreaterThan(10);
+    const gaps = window.slice(1).map((t, i) => (t - window[i]!) / 1000);
+    // +1 minute of tick granularity: the next scheduler tick is 15 s away.
+    const boundSec = SENTRY_SEC * 1.1 + 60;
+    expect(
+      Math.max(...gaps),
+      `longest gap ${Math.round(Math.max(...gaps) / 60)} min`,
+    ).toBeLessThanOrEqual(boundSec);
   });
 
   it('the replayed day stays well under the daily allowance', () => {
