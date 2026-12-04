@@ -421,9 +421,30 @@ jobs:
           # `docker compose` and needs no env file). The runner executes every
           # block under env -i (PATH, HOME, DOCKER_* only). NO database
           # tampering: a fresh volume is already a first-run instance (R2-27).
-          node scripts/install-doc-run.mjs --workdir compose-smoke \
+          #
+          # On failure, print what the containers actually said. `up -d --wait`
+          # reports only "container X is unhealthy" — it never shows the app's
+          # own error, and the containers are removed when the job ends, so a
+          # red run used to be undiagnosable. Logs are only ever printed, never
+          # overwritten (R2-05).
+          if ! node scripts/install-doc-run.mjs --workdir compose-smoke \
             --file-src "$PWD/docker-compose.yml" \
-            --ci-overlay docker-compose.ci.yml --until up
+            --ci-overlay docker-compose.ci.yml --until up; then
+            echo '::group::compose ps -a'
+            (cd compose-smoke && docker compose ps -a) || true
+            echo '::endgroup::'
+            echo '::group::resolved compose config (no secret is in any file)'
+            (cd compose-smoke && docker compose config) || true
+            echo '::endgroup::'
+            echo '::group::container state and health'
+            (cd compose-smoke && docker compose ps -aq | xargs -r docker inspect \
+              --format '{{.Name}} status={{.State.Status}} exit={{.State.ExitCode}} health={{if .State.Health}}{{.State.Health.Status}} fails={{.State.Health.FailingStreak}}{{else}}none{{end}}') || true
+            echo '::endgroup::'
+            echo '::group::compose logs (all services, no values redacted)'
+            (cd compose-smoke && docker compose logs --no-color --timestamps --tail=200) || true
+            echo '::endgroup::'
+            exit 1
+          fi
       - name: Fresh-install web UI spec against the compose stack (TI-12, first-run)
         env:
           FRESH_E2E_EMAIL: smoke@example.invalid
