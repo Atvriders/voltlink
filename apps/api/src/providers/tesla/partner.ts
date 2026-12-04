@@ -32,7 +32,12 @@ export function teslaPublicKey(): { pem: string; hex: string } | null {
 
 export async function partnerToken(base: string): Promise<{ accessToken: string }> {
   const cfg = teslaConfig();
-  const res = await fetch(`${base}/oauth2/v3/token`, {
+  // The token comes from the AUTH host, not the Fleet API host. Posting to
+  // `${base}/oauth2/v3/token` asked https://fleet-api.prd.<region>.vn.cloud.tesla.com
+  // for a token, and that host answers 404 with an HTML page — so partner
+  // registration could never succeed, on v1.2.0 or on main (review B1). The
+  // audience stays the region's Fleet API base; that is what the token is for.
+  const res = await fetch(cfg.tokenUrl, {
     method: 'POST',
     signal: AbortSignal.timeout(20_000),
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -40,8 +45,9 @@ export async function partnerToken(base: string): Promise<{ accessToken: string 
       grant_type: 'client_credentials',
       client_id: cfg.clientId,
       client_secret: cfg.clientSecret,
-      scope:
-        'openid offline_access vehicle_device_data vehicle_location vehicle_cmds vehicle_charging_cmds',
+      // No offline_access: this is a server-to-server token used once, not a
+      // refreshable user grant. The rest is what Fleet API authorises.
+      scope: 'openid vehicle_device_data vehicle_cmds vehicle_charging_cmds',
       audience: base,
     }),
   });

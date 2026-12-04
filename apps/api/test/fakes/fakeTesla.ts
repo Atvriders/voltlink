@@ -350,6 +350,12 @@ export function startFakeTesla(port = 0): Promise<FakeTesla> {
       res.json({ status: 'ok' });
     });
 
+    // The partner-registration POST, so a test can see WHICH host it reached.
+    app.post('/api/1/partner_accounts', (req, res) => {
+      requests.push({ method: 'POST', path: '/api/1/partner_accounts', body: req.body });
+      res.json({ response: { account_id: 'partner-1', domain: req.body?.domain } });
+    });
+
     app.get('/api/1/partner_accounts/public_key', (_req, res) => {
       res.json({ response: { public_key: '' } });
     });
