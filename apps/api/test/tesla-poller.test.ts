@@ -252,3 +252,79 @@ describe('a parked car stops costing money', () => {
     }
   });
 });
+
+// Review 2.6: the wake wiring lived only in the unit test's mirror.
+// `previousConnectivity` (poller.ts:226) and the `lastActivityAt` write
+// (poller.ts:245) could both have been deleted without a single red test,
+// because nothing called the REAL job with a stored asleep row and an online
+// probe. These two do exactly that, against the fake Fleet API.
+describe('the real job wakes a car and clears the suspension', () => {
+  it('a wake plans a billed read now and records the activity', async () => {
+    const before = billedCalls();
+    await prisma.vehiclePollState.update({
+      where: { vehicleId },
+      data: {
+        connectivity: 'asleep',
+        // Suspended until the far future: a naive "suspension still running"
+        // check would keep the car parked and miss the drive entirely.
+        suspendedUntil: new Date(Date.now() + 30 * 60_000),
+        lastActivityAt: new Date(Date.now() - 120 * 60_000),
+        mode: 'suspended',
+      },
+    });
+    fake.setConnectivity(providerVehicleId, 'online');
+
+    await processTelemetryJob({
+      accountId,
+      vehicleId,
+      providerVehicleId,
+      action: 'state',
+    });
+
+    const st = await prisma.vehiclePollState.findUniqueOrThrow({ where: { vehicleId } });
+    expect(st.mode).toBe('wake');
+    expect(st.nextAction).toBe('vehicle_data');
+    // The activity clock is what stops the car being suspended again the
+    // moment it stops moving.
+    expect(st.lastActivityAt).not.toBeNull();
+    expect(Date.now() - st.lastActivityAt!.getTime()).toBeLessThan(60_000);
+    // And the suspension is gone rather than left in the future.
+    expect(st.suspendedUntil).toBeNull();
+    // The probe itself is free: nothing was billed for detecting the wake.
+    expect(billedCalls()).toBe(before);
+    expect(st.connectivity).toBe('online');
+  });
+
+  it('an expired suspension is cleared by the billed re-check, not re-armed', async () => {
+    await prisma.vehiclePollState.update({
+      where: { vehicleId },
+      data: {
+        // Online and parked: this is the car the re-check exists for. An
+        // ASLEEP car answers `vehicle_asleep` instead, which is a different
+        // branch (and a different test).
+        connectivity: 'online',
+        suspendedUntil: new Date(Date.now() - 60_000), // expired a minute ago
+        lastActivityAt: new Date(Date.now() - 50 * 60_000),
+        mode: 'suspended',
+      },
+    });
+    fake.setConnectivity(providerVehicleId, 'online');
+    const before = billedCalls();
+
+    // The re-check is the one billed read a suspension is allowed to make, and
+    // it is planned for the `vehicle_data` action. A free probe must NOT pay
+    // for it — with an expired suspension it simply suspends again, which the
+    // previous test's sibling assertions cover.
+    await processTelemetryJob({
+      accountId,
+      vehicleId,
+      providerVehicleId,
+      action: 'vehicle_data',
+    });
+
+    const st = await prisma.vehiclePollState.findUniqueOrThrow({ where: { vehicleId } });
+    expect(st.suspendedUntil).toBeNull();
+    expect(st.mode).toBe('suspend_recheck');
+    expect(billedCalls()).toBe(before + 1);
+  });
+});
