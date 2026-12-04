@@ -1340,6 +1340,101 @@ jobs:
             node ../scripts/smoke.mjs
           docker compose -p voltlink-d down -v
 
+      - name: 'Upgrade case e: the tunnel hostname — the refusal, then rotate and restart'
+        run: |
+          set -e
+          set -o pipefail
+          mkdir -p upgrade-e && cd upgrade-e
+          # Review 2.2: every other case pins PUBLIC_URL to 127.0.0.1 — and the
+          # shared CI overlay overrides `web.PUBLIC_URL` with
+          # http://localhost:3110 on top of that — so the web role's refusal of
+          # the published defaults off-localhost never fired anywhere in CI. An
+          # owner behind a tunnel meets it first, and its remedy is the command
+          # the docs get wrong. This case is that owner's upgrade.
+          #
+          # It therefore runs with NO CI overlay in both phases: the overlay's
+          # job is to swap in the locally built image, and the base file already
+          # names it (`ghcr.io/atvriders/voltlink:v1.2.0`, this tree's version),
+          # so tagging it locally plus `--pull never` does the same without
+          # touching a single setting.
+          #
+          # v1.2.0 refuses the same way on a non-localhost host and has no
+          # `secrets` command, so such an install could never be started from
+          # it at all: start v1.2.0 the one way it could start, then rename it.
+          git show v1.2.0:docker-compose.yml > docker-compose.yml
+          SETUP_TOKEN=$(openssl rand -hex 24)
+          sed -i "s|^  PUBLIC_URL: .*|  PUBLIC_URL: http://127.0.0.1:3110|" docker-compose.yml
+          sed -i "s|^  VL_ALLOW_INSECURE_HTTP: .*|  VL_ALLOW_INSECURE_HTTP: 'true'|" docker-compose.yml
+          sed -i "s|^  VL_SETUP_TOKEN: .*|  VL_SETUP_TOKEN: '$SETUP_TOKEN'|" docker-compose.yml
+          docker tag voltlink:ci ghcr.io/atvriders/voltlink:v1.2.0
+          docker pull -q postgres:17-alpine
+          docker pull -q redis:7-alpine
+          if ! docker compose -p voltlink-e up -d --pull never --wait; then
+            echo '::error::the v1.2.0 phase of case e did not start; logs follow'
+            docker compose -p voltlink-e logs --no-color --tail=60 migrate || true
+            docker compose -p voltlink-e logs --no-color --tail=20 postgres || true
+            exit 1
+          fi
+          BEFORE=$(docker compose -p voltlink-e exec -T postgres \
+            psql -U voltlink -d voltlink -tAc "SELECT count(*) FROM _prisma_migrations")
+          test "${BEFORE:-0}" -ge 1
+          echo "v1.2.0 (localhost) migration rows: $BEFORE"
+          SMOKE_ALLOW_ACCEPTED=1 SMOKE_SETUP_TOKEN="$SETUP_TOKEN" \
+            SMOKE_EMAIL='upgrade-e@example.invalid' node ../scripts/smoke.mjs
+          # The upgrade, verbatim: only the compose file is swapped, so the
+          # public hostname it ships is what the roles get. The secrets service
+          # adopts the v1.2.0 values because pgdata exists — and from there
+          # every role that calls validateEnv refuses to serve them.
+          cp ../docker-compose.yml .
+          grep -q '^  PUBLIC_URL: https://voltlink.example.com$' docker-compose.yml \
+            || { echo '::error::the compose file no longer ships a non-localhost PUBLIC_URL'; exit 1; }
+          if docker compose -p voltlink-e up -d --pull never --wait > /tmp/upgrade-e-refuse.log 2>&1; then
+            echo '::error::the tunnel-named upgrade started on the adopted published defaults'
+            docker compose -p voltlink-e logs --no-color --tail=40 web || true
+            exit 1
+          fi
+          # `up -d` prints container STATE, never a container's stdout, so the
+          # refusal is only in the roles' logs (migrate does not validate the
+          # env; web, worker, scheduler and status do).
+          docker compose -p voltlink-e logs --no-color > /tmp/upgrade-e-logs.log 2>&1 || true
+          for expected in \
+            'refusing to serve the published default secret(s)' \
+            'docker compose run --rm secrets rotate'
+          do
+            if ! grep -qF "$expected" /tmp/upgrade-e-logs.log; then
+              echo "::error::the refusal never said: $expected" >&2
+              tail -40 /tmp/upgrade-e-logs.log >&2
+              exit 1
+            fi
+          done
+          echo 'the tunnel-named upgrade refused the published defaults, and named the fix'
+          # The remedy, taken from the doc the message points at, run verbatim.
+          ROTATE=$(grep -hx 'docker compose run --rm secrets rotate' ../docs/DOCKER_COMPOSE.md | head -1)
+          RESTART=$(grep -ho 'docker compose up -d --wait --force-recreate' ../docs/DOCKER_COMPOSE.md | head -1)
+          if [ -z "$ROTATE" ] || [ -z "$RESTART" ]; then
+            echo '::error::DOCKER_COMPOSE.md no longer prints the rotate/restart pair'
+            exit 1
+          fi
+          # The documented commands carry no project name: a real install's
+          # directory is its compose project, so name it the way an install would.
+          COMPOSE_PROJECT_NAME=voltlink-e sh -c "$ROTATE"
+          COMPOSE_PROJECT_NAME=voltlink-e sh -c "$RESTART"
+          # The web role boots now, and the install serves again.
+          HEALTH=$(docker inspect -f '{{.State.Health.Status}}' voltlink-e-web-1)
+          if [ "$HEALTH" != "healthy" ]; then
+            echo "::error::web is $HEALTH after the documented rotate and restart"
+            docker compose -p voltlink-e logs --no-color --tail=40 web || true
+            exit 1
+          fi
+          curl -fsS --retry 5 --retry-all-errors http://127.0.0.1:3110/readyz > /dev/null
+          AFTER=$(docker compose -p voltlink-e exec -T postgres \
+            psql -U voltlink -d voltlink -tAc "SELECT count(*) FROM _prisma_migrations")
+          test "$AFTER" -ge "${BEFORE:-0}"
+          echo "migration rows: $BEFORE -> $AFTER (refused, rotated, restarted)"
+          SMOKE_EMAIL='upgrade-e@example.invalid' SMOKE_PASSWORD='smoke-password-12345' \
+            node ../scripts/smoke.mjs
+          docker compose -p voltlink-e down -v
+
   promote:
     runs-on: ubuntu-latest
     # Review 2.4: `latest` moved on two runs where upgrade-smoke was red. It is
