@@ -29,11 +29,17 @@ if [ "$role" != "secrets" ]; then
     export VL_MASTER_KEY_VERSION
   fi
   # Previous master keys, so data sealed under an older version still decrypts.
+  # NOTE the glob: `master_key_v*` also matches `master_key_version`, which then
+  # entered the ring as "version:<n>" and every serving role died at boot with
+  # `VL_MASTER_KEYS entry "version:1" must look like v1:<base64>`. Only a
+  # numbered file is a key, so require a digit after `_v` and re-check the
+  # suffix is all digits.
   if [ -z "${VL_MASTER_KEYS:-}" ]; then
     previous=""
-    for f in "$secrets_dir"/master_key_v*; do
+    for f in "$secrets_dir"/master_key_v[0-9]*; do
       [ -r "$f" ] || continue
       n="${f##*_v}"
+      case "$n" in '' | *[!0-9]*) continue ;; esac
       key="$(cat "$f")"
       if [ -n "$previous" ]; then
         previous="$previous,v$n:$key"
@@ -54,7 +60,9 @@ if [ "$role" != "secrets" ]; then
   fi
 fi
 
-cd /app/apps/api
+# VOLTLINK_APP_DIR exists so a test can run this script with a stub `node` on
+# PATH and read back the environment it exports; in the image it is unset.
+cd "${VOLTLINK_APP_DIR:-/app/apps/api}"
 case "$role" in
   web) exec node dist/index.cjs ;;
   worker) exec node dist/worker.cjs ;;
