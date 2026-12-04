@@ -440,9 +440,23 @@ test('onboarding welcome', async ({ page }) => {
 
 test('webgl loading state holds the GLB and shows data-asset-state=loading', async ({ page }) => {
   await freezeClock(page);
-  await registerWithDemoFleet(page);
   // Guide 08 §11 state #7: the GLB request is held open forever.
-  await page.route('**/assets/models/*.glb', () => {});
+  //
+  // Two things were wrong here and both made this test a race that passed for
+  // the wrong reason:
+  //   1. the route was registered AFTER `registerWithDemoFleet`, so any GLB the
+  //      earlier navigations loaded was already done;
+  //   2. the pattern was `**/assets/models/*.glb`, which matches nothing. The
+  //      viewer resolves its model from the asset manifest, and the served URL
+  //      is `/3d/<name>.<hash>.glb` (`/assets/models/…` is only the fallback for
+  //      a name the manifest does not carry). Nothing was ever held: the
+  //      assertion simply saw `loading` while the real request was in flight,
+  //      and failed on a fast runner once the model arrived first
+  //      (run 47282313467: `data-asset-state="glb"`).
+  // Held from the very first navigation and on every GLB URL, no model in this
+  // test can ever finish loading.
+  await page.route('**/*.glb', () => {});
+  await registerWithDemoFleet(page);
   await page.goto('/showroom');
   const viewer = page.locator('[data-testid="vehicle-viewer"]').first();
   await expect(viewer).toBeVisible({ timeout: 30000 });
