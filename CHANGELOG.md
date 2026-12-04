@@ -43,6 +43,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   proxy CA into the app roles. It does not; the section now shows the mounts an
   operator has to add, without which the well-known public-key route 404s.
 
+### Changed
+
+- **No secret is in `docker-compose.yml` any more.** A one-shot `secrets` service creates
+  `POSTGRES_PASSWORD`, `JWT_SECRET` and `VL_MASTER_KEY` in a `secrets` volume on first start;
+  postgres reads `POSTGRES_PASSWORD_FILE` and every other role mounts the volume read-only, so
+  the file a user downloads shares no secret with anyone. `PUBLIC_URL` is the only required
+  edit again, and rotation is `docker compose run --rm secrets rotate`.
+- An install that ran v1.2.0 as shipped is adopted, not broken: when `pgdata` exists and the
+  volume is empty the v1.2.0 values are written so the database still opens, the role warns
+  loudly, and the web role refuses to serve them off-localhost until `rotate` runs. v1.1.x
+  installs `import` their `.env` (or the published defaults) instead, because their 32-character
+  password cannot be told apart from v1.2.0's in `pgdata`.
+- The boot refusal now names the release whose default is in use, and both published sets
+  (v1.1.x and v1.2.0) are recognised.
+- `check:compose` fails if any secret reappears in any compose file, and `check:docs` fails if a
+  documented `docker compose run|exec <service>` names a service the file does not define — the
+  guide told operators to run a removed `secrets` service for a whole release.
+
 ### Security
 
 - `dompurify` 3.5.1. A high-severity advisory landed against `<= 3.4.18` on

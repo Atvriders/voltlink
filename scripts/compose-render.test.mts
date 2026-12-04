@@ -33,20 +33,25 @@ describe('compose-render (C3)', () => {
     expect(out.services.web!.environment.VL_ROLE).toBe('web');
   });
 
-  it('renders the literal secrets and a matching DATABASE_URL', () => {
+  it('renders NO secret and wires the secrets volume instead', () => {
     const out = renderCompose([production], { env: {} });
     const web = out.services.web!.environment;
-    expect(web.POSTGRES_PASSWORD).toMatch(/^[0-9a-f]{48}$/);
-    expect(web.DATABASE_URL).toBe(
-      `postgresql://voltlink:${web.POSTGRES_PASSWORD}@postgres:5432/voltlink`,
+    for (const key of ['POSTGRES_PASSWORD', 'JWT_SECRET', 'VL_MASTER_KEY', 'DATABASE_URL']) {
+      expect(web[key], `${key} must not be in the file`).toBeUndefined();
+    }
+    // The password only exists as a file, owned by the one-shot writer.
+    expect(out.services.postgres!.environment.POSTGRES_PASSWORD_FILE).toBe(
+      '/run/voltlink/secrets/postgres_password',
     );
-    expect(Buffer.from(web.VL_MASTER_KEY!, 'base64')).toHaveLength(32);
-    expect(web.JWT_SECRET!.length).toBeGreaterThanOrEqual(32);
-    // The v1.1.x published defaults must never come back.
-    expect(web.JWT_SECRET).not.toBe(
-      'c4ed0b963a2d89dad3387e59110914f76b9b48dc02864964559a4eb37a277049',
-    );
-    expect(web.VL_MASTER_KEY).not.toBe('7lJee8kLzmhXwiZ4unoDcNovLtdFe0kupkb3xXqTiRg=');
+    expect(out.services.postgres!.environment.POSTGRES_PASSWORD).toBeUndefined();
+    expect(out.services.secrets!.environment.VL_ROLE).toBe('secrets');
+    for (const role of ['migrate', 'web', 'worker', 'scheduler']) {
+      const mounts = out.services[role]!.volumes ?? [];
+      expect(
+        mounts.some((v) => String(v).startsWith('secrets:')),
+        role,
+      ).toBe(true);
+    }
   });
 
   it('nothing in the production file is interpolated, so an env file cannot change it', () => {
@@ -64,8 +69,9 @@ describe('compose-render (C3)', () => {
     expect(web.TRUST_PROXY).toBe('1');
     expect(web.VL_ALLOW_INSECURE_HTTP).toBe('false');
     expect(web.VL_WEBAUTHN_RP_ID).toBe('');
-    expect(web.VL_MASTER_KEY_VERSION).toBe('1');
-    expect(web.VL_MASTER_KEYS).toBe('');
+    // The master-key ring is the entrypoint's, read from the volume.
+    expect(web.VL_MASTER_KEY_VERSION).toBeUndefined();
+    expect(web.VL_MASTER_KEYS).toBeUndefined();
   });
 
   it('the shim renders exactly the same services as the production file', () => {
@@ -133,12 +139,22 @@ describe('compose-render (C3)', () => {
     expect(out.services.web!.environment.NODE_ENV).toBe('production');
   });
 
-  it('every role carries every ENV_SPEC key', async () => {
+  it('every role carries every ENV_SPEC key, minus those the entrypoint injects', async () => {
     const { ENV_KEYS } = await import('../apps/api/src/core/env-spec');
     const out = renderCompose([production], { env: {}, profiles: ['status'] });
+    // These five are never in the file: the entrypoint reads them from the
+    // secrets volume (or the operator sets VOLTLINK_DATABASE_URL for an
+    // external database).
+    const injected = new Set([
+      'DATABASE_URL',
+      'JWT_SECRET',
+      'VL_MASTER_KEY',
+      'VL_MASTER_KEYS',
+      'VL_MASTER_KEY_VERSION',
+    ]);
     for (const role of ROLES) {
       const env = out.services[role]!.environment;
-      const missing = ENV_KEYS.filter((k) => !(k in env));
+      const missing = ENV_KEYS.filter((k) => !injected.has(k) && !(k in env));
       expect(missing, `role ${role} missing`).toEqual([]);
     }
   });

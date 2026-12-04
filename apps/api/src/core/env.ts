@@ -233,8 +233,8 @@ export function validateEnv() {
       });
       if (inUse.length > 0) {
         throw new Error(
-          `refusing to serve the published v1.1.x default secret(s) ${inUse.join(', ')} while PUBLIC_URL is not localhost. ` +
-            'Replace them in docker-compose.yml (docs/DOCKER_COMPOSE.md section 10). ' +
+          `refusing to serve the published default secret(s) ${inUse.join(', ')} while PUBLIC_URL is not localhost. ` +
+            'Replace them with: docker compose run --rm secrets rotate (docs/DOCKER_COMPOSE.md). ' +
             'Those values are public: anyone with a database dump could decrypt stored provider tokens and TOTP secrets.',
         );
       }

@@ -240,8 +240,8 @@ describe('A-TOKENLOG mail console default', () => {
       process.env.MAIL_TO_CONSOLE = 'false';
       process.env.SMTP_URL = '';
       const { validateEnv } = await import('../src/core/env');
-      expect(() => validateEnv()).toThrow(/published v1.1.x default secret/);
-      expect(() => validateEnv()).toThrow(/docker-compose\.yml/);
+      expect(() => validateEnv()).toThrow(/published default secret/);
+      expect(() => validateEnv()).toThrow(/secrets rotate/);
     } finally {
       vi.resetModules();
       for (const [k, v] of Object.entries(saved)) {

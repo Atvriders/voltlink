@@ -629,14 +629,24 @@ jobs:
             if (!env.PUBLIC_URL) fail(`${role} has no PUBLIC_URL`);
           }
           const env = web.environment;
-          for (const k of ['POSTGRES_PASSWORD', 'JWT_SECRET', 'VL_MASTER_KEY']) {
-            if (!env[k]) fail(`${k} is not a literal in the file`);
+          for (const k of ['POSTGRES_PASSWORD', 'JWT_SECRET', 'VL_MASTER_KEY', 'DATABASE_URL']) {
+            if (env[k]) fail(`${k} must NOT be in the file (the secrets service owns it)`);
           }
-          if (!env.DATABASE_URL.includes(`voltlink:${env.POSTGRES_PASSWORD}@`))
-            fail('DATABASE_URL does not carry POSTGRES_PASSWORD');
-          if (Object.keys(cfg.volumes ?? {}).sort().join(',') !== 'pgdata')
-            fail(`expected only the pgdata volume, got ${Object.keys(cfg.volumes ?? {})}`);
-          console.log('ok: one file, literal secrets, 0.0.0.0:3110, TRUST_PROXY=1, no side file');
+          const pgEnv = cfg.services.postgres?.environment ?? {};
+          if (pgEnv.POSTGRES_PASSWORD) fail('postgres carries POSTGRES_PASSWORD in the file');
+          if (pgEnv.POSTGRES_PASSWORD_FILE !== '/run/voltlink/secrets/postgres_password')
+            fail(`postgres must read the password file, got ${JSON.stringify(pgEnv.POSTGRES_PASSWORD_FILE)}`);
+          if (!cfg.services.secrets) fail('no secrets service');
+          if (Object.keys(cfg.volumes ?? {}).sort().join(',') !== 'pgdata,secrets')
+            fail(`expected the pgdata and secrets volumes, got ${Object.keys(cfg.volumes ?? {})}`);
+          for (const role of ['migrate', 'web', 'worker', 'scheduler']) {
+            const mount = (cfg.services[role]?.volumes ?? []).find((v) => v.source === 'secrets');
+            if (!mount) fail(`${role} does not mount the secrets volume`);
+            if (!mount.read_only) fail(`${role} mounts the secrets volume writable`);
+          }
+          const secretsMount = (cfg.services.secrets?.volumes ?? []).find((v) => v.source === 'secrets');
+          if (!secretsMount || secretsMount.read_only) fail('the secrets service must write the volume');
+          console.log('ok: one file, NO secret in it, secrets volume wired, 0.0.0.0:3110, TRUST_PROXY=1, no side file');
           NODE
       - name: Project and volume names stay the same across every invocation
         run: |
@@ -978,20 +988,20 @@ jobs:
           SMOKE_ALLOW_ACCEPTED=1 SMOKE_SETUP_TOKEN="$SETUP_TOKEN" \
             SMOKE_EMAIL='upgrade@example.invalid' node ../scripts/smoke.mjs
           # 2) The upgrade UPGRADING.md documents for case a: the same values,
-          #    moved out of .env and into the one file.
+          #    imported from the old .env into the secrets volume. The new file
+          #    holds no secret at all.
           cp ../docker-compose.yml .
           sed -i "s|^  PUBLIC_URL: .*|  PUBLIC_URL: http://127.0.0.1:3110|" docker-compose.yml
           sed -i "s|^  VL_ALLOW_INSECURE_HTTP: .*|  VL_ALLOW_INSECURE_HTTP: 'true'|" docker-compose.yml
           sed -i "s|^  VL_SETUP_TOKEN: .*|  VL_SETUP_TOKEN: '$SETUP_TOKEN'|" docker-compose.yml
-          sed -i "s|^  JWT_SECRET: .*|  JWT_SECRET: '$JWT'|" docker-compose.yml
-          sed -i "s|^  VL_MASTER_KEY: .*|  VL_MASTER_KEY: '$MK'|" docker-compose.yml
-          sed -i "s|^  POSTGRES_PASSWORD: .*|  POSTGRES_PASSWORD: '$PGP'|" docker-compose.yml
-          sed -i "s|^  DATABASE_URL: .*|  DATABASE_URL: 'postgresql://voltlink:$PGP@postgres:5432/voltlink'|" docker-compose.yml
           # The old .env stays on disk on purpose: with no interpolation it can
-          # no longer change a setting, which is the point of v1.2.0. It only
-          # carries COMPOSE_FILE for the CI image swap.
+          # no longer change a setting. It only carries COMPOSE_FILE for the CI
+          # image swap.
           cp ../docker-compose.ci.yml .
           printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml\n' > .env
+          docker compose -p voltlink-a run --rm \
+            -e POSTGRES_PASSWORD="$PGP" -e JWT_SECRET="$JWT" -e VL_MASTER_KEY="$MK" \
+            secrets import
           # Compose recreates the project networks on upgrade; unchanged
           # services keep the old attachment unless they are recreated.
           docker compose -p voltlink-a up -d --wait --force-recreate
@@ -1000,6 +1010,7 @@ jobs:
           test "$AFTER" -ge "${BEFORE:-0}"
           echo "migration rows: $BEFORE -> $AFTER"
           docker volume inspect voltlink-a_pgdata >/dev/null
+          docker volume inspect voltlink-a_secrets >/dev/null
           SMOKE_EMAIL='upgrade@example.invalid' SMOKE_PASSWORD='smoke-password-12345' \
             node ../scripts/smoke.mjs
           docker compose -p voltlink-a down -v
@@ -1025,43 +1036,79 @@ jobs:
           test "${BEFORE:-0}" -ge 1
           SMOKE_ALLOW_ACCEPTED=1 SMOKE_SETUP_TOKEN="$SETUP_TOKEN" \
             SMOKE_EMAIL='upgrade-b@example.invalid' node ../scripts/smoke.mjs
-          # The upgrade UPGRADING.md documents for case b: the new file carries
-          # the published values first, so the existing database still opens.
+          # The upgrade UPGRADING.md documents for case b: the old published
+          # values are IMPORTED, because the v1.1.2 database cannot open with
+          # the v1.2.0 set the default adoption would write.
           cp ../docker-compose.yml .
           sed -i "s|^  PUBLIC_URL: .*|  PUBLIC_URL: http://127.0.0.1:3110|" docker-compose.yml
           sed -i "s|^  VL_ALLOW_INSECURE_HTTP: .*|  VL_ALLOW_INSECURE_HTTP: 'true'|" docker-compose.yml
           sed -i "s|^  VL_SETUP_TOKEN: .*|  VL_SETUP_TOKEN: '$SETUP_TOKEN'|" docker-compose.yml
-          sed -i "s|^  POSTGRES_PASSWORD: .*|  POSTGRES_PASSWORD: '$OLD_PG'|" docker-compose.yml
-          sed -i "s|^  DATABASE_URL: .*|  DATABASE_URL: 'postgresql://voltlink:$OLD_PG@postgres:5432/voltlink'|" docker-compose.yml
-          sed -i "s|^  JWT_SECRET: .*|  JWT_SECRET: '$OLD_JWT'|" docker-compose.yml
-          sed -i "s|^  VL_MASTER_KEY: .*|  VL_MASTER_KEY: '$OLD_MK'|" docker-compose.yml
           cp ../docker-compose.ci.yml .
           printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml\n' > .env
+          docker compose -p voltlink-b run --rm \
+            -e POSTGRES_PASSWORD="$OLD_PG" -e JWT_SECRET="$OLD_JWT" -e VL_MASTER_KEY="$OLD_MK" \
+            secrets import
           docker compose -p voltlink-b up -d --wait --force-recreate
-          # Then the rotation from §10 of the guide: ALTER ROLE with the current
-          # password, a new JWT secret, and a new master key version while the
-          # old one stays as v1 so sealed data still decrypts.
-          NEW_PG=$(openssl rand -hex 24)
-          NEW_JWT=$(openssl rand -hex 32)
-          NEW_MK=$(openssl rand -base64 32)
-          docker compose -p voltlink-b exec -T postgres psql -U voltlink -d voltlink \
-            -c "ALTER ROLE voltlink PASSWORD '$NEW_PG'"
-          sed -i "s|^  POSTGRES_PASSWORD: .*|  POSTGRES_PASSWORD: '$NEW_PG'|" docker-compose.yml
-          sed -i "s|^  DATABASE_URL: .*|  DATABASE_URL: 'postgresql://voltlink:$NEW_PG@postgres:5432/voltlink'|" docker-compose.yml
-          sed -i "s|^  JWT_SECRET: .*|  JWT_SECRET: '$NEW_JWT'|" docker-compose.yml
-          sed -i "s|^  VL_MASTER_KEYS: .*|  VL_MASTER_KEYS: 'v1:$OLD_MK'|" docker-compose.yml
-          sed -i "s|^  VL_MASTER_KEY: .*|  VL_MASTER_KEY: '$NEW_MK'|" docker-compose.yml
-          sed -i "s|^  VL_MASTER_KEY_VERSION: .*|  VL_MASTER_KEY_VERSION: '2'|" docker-compose.yml
+          # Then the rotation §10 documents: one command, which ALTERs the role
+          # first and keeps the old master key as the previous version so data
+          # sealed under it still decrypts.
+          docker compose -p voltlink-b run --rm secrets rotate
           docker compose -p voltlink-b up -d --wait --force-recreate
           AFTER=$(docker compose -p voltlink-b exec -T postgres \
             psql -U voltlink -d voltlink -tAc "SELECT count(*) FROM _prisma_migrations")
           test "$AFTER" -ge "${BEFORE:-0}"
           echo "migration rows: $BEFORE -> $AFTER (after rotation)"
-          # The data and a fresh sign-in survive the rotation; the old key stays
-          # in the ring, so values sealed under v1 still decrypt.
+          # The database password really changed, and the old master key is still
+          # in the ring: the volume must hold master_key_v1 next to master_key.
+          OLD_STILL=$(docker compose -p voltlink-b run --rm --entrypoint sh secrets \
+            -c 'test -s /run/voltlink/secrets/master_key_v1 && echo yes')
+          test "$OLD_STILL" = "yes"
+          # The data and a fresh sign-in survive the rotation.
           SMOKE_EMAIL='upgrade-b@example.invalid' SMOKE_PASSWORD='smoke-password-12345' \
             node ../scripts/smoke.mjs
           docker compose -p voltlink-b down -v
+
+      - name: 'Upgrade case c: v1.2.0 as shipped (secrets in the file), then rotate'
+        run: |
+          set -e
+          mkdir -p upgrade-c && cd upgrade-c
+          # A v1.2.0 install exactly as that release shipped: the secrets are
+          # the published literals in its own compose file, and there is no
+          # .env carrying them.
+          git show v1.2.0:docker-compose.yml > docker-compose.yml
+          SETUP_TOKEN=$(openssl rand -hex 24)
+          sed -i "s|^  PUBLIC_URL: .*|  PUBLIC_URL: http://127.0.0.1:3110|" docker-compose.yml
+          sed -i "s|^  VL_ALLOW_INSECURE_HTTP: .*|  VL_ALLOW_INSECURE_HTTP: 'true'|" docker-compose.yml
+          sed -i "s|^  VL_SETUP_TOKEN: .*|  VL_SETUP_TOKEN: '$SETUP_TOKEN'|" docker-compose.yml
+          printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml\n' > .env
+          cp ../docker-compose.ci.yml .
+          docker compose -p voltlink-c up -d --wait
+          BEFORE=$(docker compose -p voltlink-c exec -T postgres \
+            psql -U voltlink -d voltlink -tAc "SELECT count(*) FROM _prisma_migrations")
+          test "${BEFORE:-0}" -ge 1
+          # v1.2.0's demo provider returns 'accepted' with no confirmation step.
+          SMOKE_ALLOW_ACCEPTED=1 SMOKE_SETUP_TOKEN="$SETUP_TOKEN" \
+            SMOKE_EMAIL='upgrade-c@example.invalid' node ../scripts/smoke.mjs
+          # The upgrade: the new file, no secret of its own. The database still
+          # opens because the secrets service adopts the v1.2.0 values it finds
+          # an existing pgdata for, and says so loudly.
+          cp ../docker-compose.yml .
+          sed -i "s|^  PUBLIC_URL: .*|  PUBLIC_URL: http://127.0.0.1:3110|" docker-compose.yml
+          sed -i "s|^  VL_ALLOW_INSECURE_HTTP: .*|  VL_ALLOW_INSECURE_HTTP: 'true'|" docker-compose.yml
+          sed -i "s|^  VL_SETUP_TOKEN: .*|  VL_SETUP_TOKEN: '$SETUP_TOKEN'|" docker-compose.yml
+          docker compose -p voltlink-c up -d --wait --force-recreate \
+            2>&1 | tee /tmp/upgrade-c-up.log
+          grep -q 'published v1.2.0 default secrets were' /tmp/upgrade-c-up.log
+          AFTER=$(docker compose -p voltlink-c exec -T postgres \
+            psql -U voltlink -d voltlink -tAc "SELECT count(*) FROM _prisma_migrations")
+          test "$AFTER" -ge "${BEFORE:-0}"
+          echo "migration rows: $BEFORE -> $AFTER (adopted, not yet rotated)"
+          # Then the rotation the guide mandates for this case.
+          docker compose -p voltlink-c run --rm secrets rotate
+          docker compose -p voltlink-c up -d --wait --force-recreate
+          SMOKE_EMAIL='upgrade-c@example.invalid' SMOKE_PASSWORD='smoke-password-12345' \
+            node ../scripts/smoke.mjs
+          docker compose -p voltlink-c down -v
 
   promote:
     runs-on: ubuntu-latest

@@ -30,9 +30,8 @@ tunnel will serve.
 docker compose up -d --wait
 ```
 
-Everything else — including the three secrets — is already in the file. Replace
-those three values before you put real data in (the SETTINGS block has the
-recipe).
+Everything else — including the three secrets, which are generated on first
+start into a volume — is already handled. Nothing else to edit.
 
 ## 5. First-run setup
 

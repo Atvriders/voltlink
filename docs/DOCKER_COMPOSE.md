@@ -1,8 +1,9 @@
 # Install VoltLink with Docker Compose
 
 One file, no `.env`, no build step. The stack pulls the published image, every
-setting — the three secrets included — is a literal value in that file, and it
-runs behind a Cloudflare Tunnel whose connector can live on another machine.
+setting is a literal value in that file — and **no secret is**: the three of them
+are generated on first start into a volume. It runs behind a Cloudflare Tunnel
+whose connector can live on another machine.
 
 ## 1. Requirements
 
@@ -69,16 +70,22 @@ nothing else is published. For a localhost-only trial change that line to
 
 ### The three secrets
 
-`POSTGRES_PASSWORD`, `JWT_SECRET` and `VL_MASTER_KEY` are literal values in the
-SETTINGS block, so the file you just downloaded runs with no other input. They
-are therefore identical on every install. **Before you put real data in, replace
-them** — the block contains a one-line `sed` recipe that writes a copy with fresh
-values, and the password must also appear in `DATABASE_URL`.
+`POSTGRES_PASSWORD`, `JWT_SECRET` and `VL_MASTER_KEY` are **not** in the file.
+The one-shot `secrets` service creates them on the first `up`, into the
+`secrets` volume, and every other role reads them from there. Nothing is
+echoed, so no value reaches a log or `docker inspect`, and two installs of the
+same file share nothing.
 
-Keep a copy of `VL_MASTER_KEY`: it is the only thing that can decrypt the stored
-provider tokens and TOTP secrets.
+There is no step here: `up` is the whole install. The rules that matter:
 
-Rotating later means §10.
+- **The secrets are created once, before the database.** Re-running `up` never
+  replaces them.
+- **Back up the `secrets` volume with the database.** `VL_MASTER_KEY` is the
+  only thing that can decrypt the stored provider tokens and TOTP secrets, and
+  `POSTGRES_PASSWORD` is the only thing that opens the database.
+- **Replacing them later is a rotation, not an edit** — §10 has the command, and
+  it changes the database password inside the running server first. Editing a
+  value on disk does not change the password postgres already has.
 
 ## 5. First-run setup
 
@@ -137,58 +144,69 @@ Set `TRUST_PROXY` to the proxy's address (or `1` for a single hop), and set
 
 ## 9. Backups and upgrades
 
-Back up the `voltlink_pgdata` volume **and** the three secret values from your
-compose file: a dump without `VL_MASTER_KEY` cannot restore encrypted values.
-See [BACKUP_RESTORE.md](BACKUP_RESTORE.md).
+Back up the `voltlink_pgdata` **and** `voltlink_secrets` volumes together: a
+dump without `VL_MASTER_KEY` cannot restore encrypted values, and without
+`POSTGRES_PASSWORD` the restored database does not open. See
+[BACKUP_RESTORE.md](BACKUP_RESTORE.md).
 
-To upgrade: download the new `docker-compose.yml`, copy your `PUBLIC_URL`, the
-three secrets and `DATABASE_URL` into it, then `docker compose pull &&
-docker compose up -d --wait`. The schema migrates itself. Details and the two
-v1.1.x migration cases: [UPGRADING.md](UPGRADING.md).
+To upgrade: download the new `docker-compose.yml`, copy your `PUBLIC_URL` and
+any other setting you changed into it, then `docker compose pull &&
+docker compose up -d --wait`. There are no secrets to copy — they live in the
+volume, and the new file reads the same one. The schema migrates itself.
+Details and the three upgrade cases: [UPGRADING.md](UPGRADING.md).
 
 ## 10. Rotating the secrets
 
-Everything is in the one file, so rotation is an edit plus a restart:
+Rotation is one command, and it does the database first because the password
+inside postgres is the one that counts:
 
-1. **JWT_SECRET** — set a new `openssl rand -hex 32` value. Everyone is signed
-   out; nothing is lost.
-2. **VL_MASTER_KEY** — keep the old key and add a new one:
-   `VL_MASTER_KEYS: 'v1:<old key>'`, `VL_MASTER_KEY: '<new key>'`,
-   `VL_MASTER_KEY_VERSION: '2'`. Existing envelopes still decrypt with v1 while
-   new ones use v2.
-3. **POSTGRES_PASSWORD** — change it inside the database first, then in the file
-   (both the password line and `DATABASE_URL`):
+```bash
+docker compose run --rm secrets rotate
+```
 
-   ```bash
-   docker compose exec postgres psql -U voltlink -d voltlink \
-     -c "ALTER ROLE voltlink PASSWORD '<new password>'"
-   ```
+It ALTERs the role with a fresh password, then replaces `postgres_password`,
+`jwt_secret` and `master_key` in the volume, keeping the old master key as the
+previous version so data sealed under it still decrypts. Everyone is signed
+out; nothing is lost. Finish with `docker compose up -d --wait` so the roles
+pick up the new values.
 
-   then edit the file and `docker compose up -d`.
+`docker compose run --rm secrets rotate-postgres` rotates only the database
+password.
 
-`docker compose up -d --wait` applies everything. The web role refuses to boot
-with the v1.1.x published default secrets when `PUBLIC_URL` is not localhost.
+**Editing a value on disk is not rotation.** postgres applies its password only
+when it creates the database; after that, a different value in the volume makes
+the app fail with `password authentication failed` while the database itself is
+fine. Use the command above.
+
+Some stack managers (Portainer among them) restore the previous stack file when
+a deploy fails. After a failed edit, the file and the volumes can therefore
+disagree — check `docker compose exec postgres psql -U voltlink -d voltlink -c
+'\du'` rather than trusting the file.
+
+The web role refuses to boot on any published default secret when `PUBLIC_URL`
+is not localhost, which is what catches an install that was restored from an
+old file.
 
 ## 11. Stop, reset, uninstall
 
 ```bash
-docker compose down       # keeps the database volume
-docker compose down -v    # deletes it — and with it everything in the database
+docker compose down       # keeps the database and secrets volumes
+docker compose down -v    # deletes both — and everything in the database with them
 ```
 
-Deleting the volume without keeping `VL_MASTER_KEY` means the data you backed up
-can never be decrypted, so copy the three secret values out of the file first.
+Deleting the volumes without a backup of `secrets` means the data you backed up
+can never be decrypted, so back up both volumes together (§9).
 
 ## 12. Troubleshooting
 
 The roles fail closed with a message that names the fix. The common ones:
 
-| Message                                                    | Meaning                                                                                                              |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `VL_MASTER_KEY must be 32 bytes when base64-decoded`       | A hand-edited master key is hex, not base64. Regenerate it with `docker compose run --rm secrets rotate`.            |
-| `refusing to serve the published v1.1.x default secret(s)` | The install still uses the v1.1.x values. Replace them in the compose file (§10).                                    |
-| `PUBLIC_URL must be an https:// URL in production`         | `PUBLIC_URL` is still the placeholder or plain http. Set the tunnel hostname.                                        |
-| `TRUST_PROXY is unsafe`                                    | The bare boolean is refused at boot; use a hop count (`1`) or the connector's address.                               |
-| `password authentication failed for user "voltlink"`       | `POSTGRES_PASSWORD` and the password inside `DATABASE_URL` differ, or the database was created with a different one. |
+| Message                                              | Meaning                                                                                                                                                 |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VL_MASTER_KEY must be 32 bytes when base64-decoded` | A hand-edited master key is hex, not base64. Regenerate it with `docker compose run --rm secrets rotate`.                                               |
+| `refusing to serve the published default secret(s)`  | The volume still holds a value VoltLink published (v1.1.x or v1.2.0). Run `docker compose run --rm secrets rotate` (§10).                               |
+| `PUBLIC_URL must be an https:// URL in production`   | `PUBLIC_URL` is still the placeholder or plain http. Set the tunnel hostname.                                                                           |
+| `TRUST_PROXY is unsafe`                              | The bare boolean is refused at boot; use a hop count (`1`) or the connector's address.                                                                  |
+| `password authentication failed for user "voltlink"` | The database was created with a different password than the volume holds — typically a restored `pgdata` or a v1.2.0 install upgraded without `import`. |
 
 More: [TROUBLESHOOTING.md](TROUBLESHOOTING.md).

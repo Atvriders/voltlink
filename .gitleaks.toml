@@ -6,8 +6,9 @@
 [extend]
   useDefault = true
 
-[allowlist]
+[[allowlists]]
   description = 'Exact fictional fixture strings only'
+  regexTarget = 'match'
   regexes = [
     'test-jwt-secret',
     'integration-pass',
@@ -38,11 +39,29 @@
     '0273562be8b07bd887cce80c59cc66e4',
     'c4ed0b963a2d89dad3387e59110914f76b9b48dc02864964559a4eb37a277049',
     '7lJee8kLzmhXwiZ4unoDcNovLtdFe0kupkb3xXqTiRg=',
-    # v1.2.0 ships these three in docker-compose.yml on purpose: the owner's
-    # one-file install means every download shares them, and the SETTINGS
-    # block plus the guide tell the operator to replace them before real data.
-    # Exact values, so any OTHER secret added to that file is still caught.
+  ]
+
+# v1.2.0 shipped three secrets as literals in docker-compose.yml. They are no
+# longer in that file: the next release generates them into a volume. They stay
+# listed here for exactly two paths, and no others:
+#
+#   apps/api/src/core/publishedDefaults.ts  - must contain them, to recognise
+#                                             (and refuse) them;
+#   docker-compose.yml                      - the history: this scan covers
+#                                             --all, and v1.2.0's commits hold
+#                                             them.
+#
+# Scoped by path on purpose: if these values ever reappear in a new compose
+# file, a fixture or a test, the scan still fails.
+[[allowlists]]
+  description = 'v1.2.0 published defaults: the recognition list and its history'
+  regexTarget = 'match'
+  regexes = [
     '34049cde44baaf9b32d03fb3451a074d5296e1c1b4d53494',
     '16b1a24949f59ffa8c4cbab4f1e8b139bf49fdcfe12c0decb4a2d01ae4ebd755',
     'dGVyHf\+zCuu/LPxgyDKn5tE5fbvDnVKDoKG850Mm3IA=',
+  ]
+  paths = [
+    'apps/api/src/core/publishedDefaults.ts',
+    'docker-compose.yml',
   ]

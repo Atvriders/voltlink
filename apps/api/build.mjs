@@ -35,6 +35,7 @@ await Promise.all([
   build({ ...common, entryPoints: { scheduler: 'src/scheduler.ts' } }),
   build({ ...common, entryPoints: { statusServer: 'src/statusServer.ts' } }),
   build({ ...common, entryPoints: { 'cli/migrate': 'src/cli/migrate.ts' } }),
+  build({ ...common, entryPoints: { 'cli/secrets': 'src/cli/secrets.ts' } }),
   build({ ...common, entryPoints: { 'cli/selftest': 'src/cli/selftest.ts' } }),
   build({ ...common, entryPoints: { 'cli/seed-status': 'src/cli/seed-status.ts' } }),
 ]);

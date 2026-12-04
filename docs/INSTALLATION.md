@@ -64,7 +64,8 @@ The single Docker Compose guide is [DOCKER_COMPOSE.md](DOCKER_COMPOSE.md):
 download `docker-compose.yml` from the release tag's URL, set `PUBLIC_URL` in
 it, then `docker compose up -d --wait`. One file, no env file: the settings are
 literal values in the file's SETTINGS block, and the three secrets are generated
-into the `secrets` volume on first start. `compose.production.yml` is a shim for
+on first start into the `secrets` volume (no secret is in the file).
+`compose.production.yml` is a shim for
 one release (`name` + `include`) so an install that still names it keeps
 working. Everything pulls `ghcr.io/atvriders/voltlink` — the image the GitHub
 Actions CI pipeline builds, verifies and publishes — nothing builds.

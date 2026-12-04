@@ -9,9 +9,11 @@
 //     can never silently change a setting;
 //   - its app environment carries every ENV_SPEC key and nothing outside
 //     ENV_SPEC ∪ the infra keys;
-//   - the three secrets are literal values in it, non-empty, not the v1.1.x
-//     published defaults and not a placeholder, with DATABASE_URL carrying the
-//     same POSTGRES_PASSWORD (one file, no .env, no side file to fetch);
+//   - NO secret is in the file: not in the app environment, not in postgres'
+//     environment, not in any overlay. The one-shot `secrets` service writes
+//     them into the `secrets` volume, postgres reads POSTGRES_PASSWORD_FILE
+//     from it, and every serving role mounts it read-only. A download of this
+//     file therefore shares no secret with any other install;
 //   - it pulls ghcr.io/atvriders/voltlink at exactly the package version and
 //     contains no `build:`;
 //   - only web (and the optional status profile) publishes a port, and no
@@ -32,13 +34,8 @@ const OVERLAYS = [
 ];
 // Compose-layer (infra) values that never go through ENV_SPEC.
 const INFRA_ENV = new Set(['VL_ROLE', 'POSTGRES_USER', 'POSTGRES_DB', 'SECRETS_DIR', 'PGDATA_DIR']);
-const SECRET_ENV = ['JWT_SECRET', 'VL_MASTER_KEY', 'POSTGRES_PASSWORD'];
-// Shipped in v1.1.0-v1.1.2 and public; core/env.ts still refuses to serve them.
-const OLD_PUBLISHED = [
-  'c4ed0b963a2d89dad3387e59110914f76b9b48dc02864964559a4eb37a277049',
-  '7lJee8kLzmhXwiZ4unoDcNovLtdFe0kupkb3xXqTiRg=',
-  '0273562be8b07bd887cce80c59cc66e4',
-];
+const SECRET_ENV = ['JWT_SECRET', 'VL_MASTER_KEY', 'POSTGRES_PASSWORD', 'DATABASE_URL'];
+const SECRETS_TARGET = '/run/voltlink/secrets';
 
 interface Service {
   name: string;
@@ -318,11 +315,38 @@ function checkInstallFile(src: string, model: Model, pkgVersion: string): void {
     }
   }
 
-  // 6. Postgres and the app roles carry the same database password.
+  // 6. No secret in the file, and the volume that stands in for them is wired.
   const pg = services.get('postgres');
   if (!pg) fail(`${file}: no 'postgres' service.`);
-  else if (!pg.env.get('POSTGRES_PASSWORD')) {
-    fail(`${file}: postgres must carry POSTGRES_PASSWORD (one file, no side channel).`);
+  else {
+    if (pg.env.get('POSTGRES_PASSWORD')) {
+      fail(`${file}: postgres carries POSTGRES_PASSWORD — the password lives in the volume.`);
+    }
+    if (pg.env.get('POSTGRES_PASSWORD_FILE') !== `${SECRETS_TARGET}/postgres_password`) {
+      fail(`${file}: postgres must read POSTGRES_PASSWORD_FILE=${SECRETS_TARGET}/postgres_password.`);
+    }
+    if (pg.dependsOn.get('secrets') !== 'service_completed_successfully') {
+      fail(`${file}: postgres must wait for 'secrets' to complete (the password file).`);
+    }
+    if (!pg.volumes.some((v) => v.source === 'secrets' && v.ro)) {
+      fail(`${file}: postgres must mount the secrets volume read-only.`);
+    }
+  }
+  const writer = services.get('secrets');
+  if (!writer) fail(`${file}: no 'secrets' service (it creates the volume's contents).`);
+  else {
+    if (writer.env.get('VL_ROLE') !== 'secrets') {
+      fail(`${file}: the secrets service must run with VL_ROLE=secrets.`);
+    }
+    if (!writer.volumes.some((v) => v.source === 'secrets' && !v.ro)) {
+      fail(`${file}: only the secrets service may mount the secrets volume writable.`);
+    }
+    if (!writer.volumes.some((v) => v.source === 'pgdata' && v.ro)) {
+      fail(`${file}: the secrets service needs pgdata read-only to detect an existing database.`);
+    }
+  }
+  if (!model.volumesDeclared.includes('secrets')) {
+    fail(`${file}: the 'secrets' volume is not declared.`);
   }
 
   // 8. The app environment contract.
@@ -342,21 +366,14 @@ function checkInstallFile(src: string, model: Model, pkgVersion: string): void {
   }
   for (const key of SECRET_ENV) {
     const value = ENV_KEYS.get(key);
-    if (!value) {
-      fail(`${file}: ${key} must be a literal value in the settings block.`);
-      continue;
-    }
-    if (OLD_PUBLISHED.includes(value)) {
-      fail(`${file}: ${key} still carries a v1.1.x published default.`);
-    }
-    if (/^(change|example|placeholder|secret|password|test)/i.test(value) || value.length < 24) {
-      fail(`${file}: ${key} looks like a placeholder or is too short.`);
+    if (value) {
+      fail(`${file}: ${key} is set in the settings block — no secret may be in this file.`);
     }
   }
-  const pgPassword = ENV_KEYS.get('POSTGRES_PASSWORD');
-  const dbUrl = ENV_KEYS.get('DATABASE_URL');
-  if (pgPassword && dbUrl && !dbUrl.includes(`voltlink:${pgPassword}@`)) {
-    fail(`${file}: DATABASE_URL must embed the same POSTGRES_PASSWORD as the settings block.`);
+  for (const key of ['VL_MASTER_KEYS', 'VL_MASTER_KEY_VERSION']) {
+    if (ENV_KEYS.get(key)) {
+      fail(`${file}: ${key} is set in the settings block — the entrypoint reads it from the volume.`);
+    }
   }
   const roles = [...services.values()].filter((s: Service) => s.inheritsAppEnv);
   if (roles.length < 5) fail(`${file}: expected at least 5 roles inheriting the app environment.`);
@@ -366,6 +383,15 @@ function checkInstallFile(src: string, model: Model, pkgVersion: string): void {
       fail(
         `${file}: role '${role.name}' has keys outside the app environment: ${unknown.join(', ')}`,
       );
+    }
+    // Every role that authenticates reads the secrets; only the writer may not.
+    if (role.name !== 'secrets') {
+      if (!role.volumes.some((v) => v.source === 'secrets' && v.ro && v.target === SECRETS_TARGET)) {
+        fail(`${file}: role '${role.name}' must mount the secrets volume read-only at ${SECRETS_TARGET}.`);
+      }
+      if (role.dependsOn.get('secrets') !== 'service_completed_successfully') {
+        fail(`${file}: role '${role.name}' must wait for 'secrets' to complete.`);
+      }
     }
   }
 }
@@ -434,8 +460,8 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   console.log(
-    '✓ compose contract holds: one production file, no interpolation, literal secrets ' +
-      'consistent with DATABASE_URL, pinned image, shim and overlays in shape.',
+    '✓ compose contract holds: one production file, no interpolation, no secret ' +
+      'in any file, secrets volume wired to every role, pinned image, shim and overlays in shape.',
   );
 }
 

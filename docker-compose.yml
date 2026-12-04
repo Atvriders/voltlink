@@ -3,11 +3,10 @@
 #
 #   docker compose up -d --wait
 #
-# The three secrets are in the SETTINGS block below, so a download works with
-# one command. They are shared by every install: replace them before you put
-# real data in (the block says how). There is no variable interpolation in
-# this file on purpose: a stray .env or shell variable can never silently
-# change a setting. Edit the values below directly.
+# The three secrets are generated on first start into a volume by the one-shot
+# `secrets` service; none is written in this file. There is no variable
+# interpolation in this file on purpose: a stray .env or shell variable can
+# never silently change a setting. Edit the values below directly.
 #
 # Behind a Cloudflare Tunnel whose cloudflared runs on ANOTHER machine: set
 # PUBLIC_URL to the tunnel's public hostname, leave TRUST_PROXY at 1 (one
@@ -111,23 +110,14 @@ x-voltlink-environment: &app_env
   # Test-only: a frozen clock. Always empty in a real install.
   VL_TEST_FROZEN_NOW: ''
 
-  # ─── Secrets ────────────────────────────────────────────────────────────
-  # These three ship in this file so a download works with one command. They
-  # are therefore the SAME on every install: replace them with your own before
-  # you put real data in, and keep a copy — the master key is the only thing
-  # that can decrypt the stored provider tokens and TOTP secrets.
-  #   curl -s https://raw.githubusercontent.com/Atvriders/voltlink/v1.2.0/docker-compose.yml \
-  #     | sed -e "s|^  JWT_SECRET: .*|  JWT_SECRET: '$(openssl rand -hex 32)'|" \
-  #           -e "s|^  VL_MASTER_KEY: .*|  VL_MASTER_KEY: '$(openssl rand -base64 32)'|" \
-  #           -e "s|^  POSTGRES_PASSWORD: .*|  POSTGRES_PASSWORD: '$(openssl rand -hex 24)'|" \
-  #           -e "s|^  DATABASE_URL: .*|  DATABASE_URL: 'postgresql://voltlink:YOUR-PASSWORD@postgres:5432/voltlink'|" \
-  #     > docker-compose.yml      (then put the same password in DATABASE_URL)
-  POSTGRES_PASSWORD: '34049cde44baaf9b32d03fb3451a074d5296e1c1b4d53494'
-  DATABASE_URL: 'postgresql://voltlink:34049cde44baaf9b32d03fb3451a074d5296e1c1b4d53494@postgres:5432/voltlink'
-  JWT_SECRET: '16b1a24949f59ffa8c4cbab4f1e8b139bf49fdcfe12c0decb4a2d01ae4ebd755'
-  VL_MASTER_KEY: 'dGVyHf+zCuu/LPxgyDKn5tE5fbvDnVKDoKG850Mm3IA='
-  VL_MASTER_KEYS: ''
-  VL_MASTER_KEY_VERSION: '1'
+  # ─── Secrets ─────────────────────────────────────────────────────────────
+  # There is no secret in this file. The three of them are generated on first
+  # start into the `secrets` volume by the one-shot `secrets` service, read by
+  # every role from that volume, and never echoed. Back the volume up together
+  # with the database: the master key is the only thing that can decrypt the
+  # stored provider tokens and TOTP secrets. Rotation is
+  #   docker compose run --rm secrets rotate
+  # (docs/DOCKER_COMPOSE.md).
 
   # Filled in by the roles at run time; never set them here.
   VL_SETUP_TOKEN: ''
@@ -157,17 +147,40 @@ x-healthcheck: &healthcheck
   retries: 3
 
 services:
+  # One-shot: creates postgres_password, jwt_secret and master_key in the
+  # secrets volume. It runs as root only to set each file's owner and 0400
+  # mode, never overwrites an existing file, and never prints a value.
+  secrets:
+    <<: *voltlink
+    user: '0:0'
+    restart: 'no'
+    environment:
+      VL_ROLE: secrets
+      SECRETS_DIR: /run/voltlink/secrets
+      PGDATA_DIR: /var/lib/postgresql/data
+    volumes:
+      # Writable here and only here.
+      - secrets:/run/voltlink/secrets
+      # Read-only, to detect a database that predates the secrets volume.
+      - pgdata:/var/lib/postgresql/data:ro
+    networks: [internal]
+
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: voltlink
       POSTGRES_DB: voltlink
-      # Same value as POSTGRES_PASSWORD in the settings block above.
-      POSTGRES_PASSWORD: '34049cde44baaf9b32d03fb3451a074d5296e1c1b4d53494'
+      # The official entrypoint reads this file as root before dropping to the
+      # postgres user, so the password never appears in an environment value.
+      POSTGRES_PASSWORD_FILE: /run/voltlink/secrets/postgres_password
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - secrets:/run/voltlink/secrets:ro
     networks: [internal]
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U voltlink -d voltlink']
       interval: 10s
@@ -190,11 +203,15 @@ services:
     environment:
       <<: *app_env
       VL_ROLE: migrate
+    volumes:
+      - secrets:/run/voltlink/secrets:ro
     networks: [internal]
     healthcheck:
       <<: *healthcheck
       start_period: 10s
     depends_on:
+      secrets:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
 
@@ -203,8 +220,12 @@ services:
     environment:
       <<: *app_env
       VL_ROLE: web
+    volumes:
+      - secrets:/run/voltlink/secrets:ro
     networks: [internal, egress]
     depends_on:
+      secrets:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -225,8 +246,12 @@ services:
     environment:
       <<: *app_env
       VL_ROLE: worker
+    volumes:
+      - secrets:/run/voltlink/secrets:ro
     networks: [internal, egress]
     depends_on:
+      secrets:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -242,8 +267,12 @@ services:
     environment:
       <<: *app_env
       VL_ROLE: scheduler
+    volumes:
+      - secrets:/run/voltlink/secrets:ro
     networks: [internal, egress]
     depends_on:
+      secrets:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -261,6 +290,8 @@ services:
     environment:
       <<: *app_env
       VL_ROLE: status
+    volumes:
+      - secrets:/run/voltlink/secrets:ro
     # NOT internal-only: Docker does not publish a port for a container
     # attached only to an `internal: true` network (the binding is recorded
     # and silently left unapplied). The status role is public and reaches
@@ -268,6 +299,8 @@ services:
     # on `internal`.
     networks: [internal, egress]
     depends_on:
+      secrets:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       migrate:
@@ -307,5 +340,9 @@ networks:
   egress:
 
 volumes:
-  # The database — the only volume. Back it up (see docs/BACKUP_RESTORE.md).
+  # The database. Back it up together with `secrets` (docs/BACKUP_RESTORE.md).
   pgdata:
+  # postgres_password, jwt_secret, master_key and the master-key versions,
+  # generated on first start. Losing it makes the stored provider tokens and
+  # TOTP secrets unreadable; it is as important as the database.
+  secrets:

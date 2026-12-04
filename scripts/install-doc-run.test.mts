@@ -83,10 +83,13 @@ describe('install-doc-run (C5)', () => {
 
   it('the digest pin is an overlay that pins every app image', () => {
     const overlay = digestOverlay('@sha256:abc');
-    for (const role of ['migrate', 'web', 'worker', 'scheduler', 'status']) {
+    // `secrets` is an app role too: it runs the same binary and must be pinned
+    // to the digest under test, or the one-shot writer runs an older image.
+    const roles = ['secrets', 'migrate', 'web', 'worker', 'scheduler', 'status'];
+    for (const role of roles) {
       expect(overlay).toMatch(new RegExp(`^ {2}${role}:$`, 'm'));
     }
-    expect(overlay.match(/ghcr\.io\/atvriders\/voltlink@sha256:abc/g)).toHaveLength(5);
+    expect(overlay.match(/ghcr\.io\/atvriders\/voltlink@sha256:abc/g)).toHaveLength(roles.length);
   });
 
   it('every compose command is bare — no -f flags anywhere in the guide', () => {

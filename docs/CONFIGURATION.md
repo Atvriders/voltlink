@@ -2,7 +2,10 @@
 
 All configuration is environment variables. In Docker Compose they come from
 All configuration is environment variables. In Docker Compose they are the
-literal values in `docker-compose.yml`'s SETTINGS block — edit the file, the install path has no env file; bare-metal exports them directly.
+literal values in `docker-compose.yml`'s SETTINGS block — edit the file; the
+three secrets are not settings, they are generated on first start into the
+`secrets` volume and rotated with `docker compose run --rm secrets rotate`.
+There is no env file; bare-metal exports the values directly.
 directly.
 
 ## Required

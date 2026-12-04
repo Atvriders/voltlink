@@ -108,5 +108,60 @@ for (const file of DOC_FILES) {
   }
 }
 
+// A doc told operators to run `docker compose run --rm secrets rotate` for a
+// whole release after that service had been removed, and the phrase gate could
+// not see it. Anything a doc asks docker to run must exist in the file.
+const compose = readFileSync('docker-compose.yml', 'utf8');
+const servicesBlock = compose.slice(compose.indexOf('\nservices:'), compose.indexOf('\nnetworks:'));
+const SERVICE_NAMES = new Set(
+  [...servicesBlock.matchAll(/^ {2}([a-z][a-z0-9-]*):\s*$/gm)].map((m) => m[1]!),
+);
+const FLAGS_WITH_VALUE = new Set(['-e', '--env', '-v', '--volume', '-w', '--workdir', '-u', '-p']);
+// Compose's own subcommand words, never a service name.
+const SERVICES_UNKNOWN = new Set(['compose', 'up', 'down', 'pull', 'logs', 'ps', 'config']);
+
+function serviceFromCommand(rest: string): string | null {
+  const tokens = rest.split(/\s+/).filter(Boolean);
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    if (token.startsWith('-')) {
+      if (FLAGS_WITH_VALUE.has(token)) i += 1;
+      continue;
+    }
+    return token;
+  }
+  return null;
+}
+
+for (const file of DOC_FILES) {
+  if (!existsSync(file)) continue;
+  const lines = readFileSync(file, 'utf8').split('\n');
+  for (const [i, line] of lines.entries()) {
+    for (const m of line.matchAll(/docker compose (?:run|exec)\b([^|`]*)/g)) {
+      const service = serviceFromCommand(m[1] ?? '');
+      if (!service || SERVICES_UNKNOWN.has(service)) continue;
+      if (SERVICE_NAMES.has(service)) continue;
+      failed = true;
+      console.error(
+        `✖ ${file}:${i + 1} runs service '${service}', which docker-compose.yml does not define`,
+      );
+    }
+    // The "what starts, in order" sentence names services the same way.
+    const starts = line.match(/What starts, in order:\s*(.+)/);
+    if (starts) {
+      for (const m of starts[1]!.matchAll(/`([a-z][a-z0-9-]*)`/g)) {
+        const name = m[1]!;
+        if (SERVICES_UNKNOWN.has(name) || SERVICE_NAMES.has(name)) continue;
+        failed = true;
+        console.error(
+          `✖ ${file}:${i + 1} names service '${name}' in the startup order, which docker-compose.yml does not define`,
+        );
+      }
+    }
+  }
+}
+
 if (failed) process.exit(1);
-console.log('✓ install docs match the v1.2.0 contract (one file, no .env, no stale variables).');
+console.log(
+  '✓ install docs match the contract (one file, no .env, no stale variables, every named service exists).',
+);

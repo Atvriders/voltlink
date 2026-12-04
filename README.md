@@ -58,9 +58,10 @@ create the instance administrator. Enable demo mode on the Providers page to try
 every feature without a car. Building from source is a development overlay
 (`docker-compose.build.yml`), never an install step.
 
-Everything is in that one file, the three secrets included, so there is nothing
-else to download and no `.env` to leak. Replace the secrets before you put real
-data in (the file's SETTINGS block has a one-line recipe). Requires Docker
+Everything is in that one file, and no secret is in it: the three are generated
+on first start into the `secrets` volume, so there is no `.env` to leak and
+nothing to replace by hand. Rotate them with
+`docker compose run --rm secrets rotate` whenever you want. Requires Docker
 Compose v2.24+. The file publishes `web` on `0.0.0.0:3110` for a tunnel
 connector on another machine; see the guide for the localhost-only and
 same-host-connector variants.
