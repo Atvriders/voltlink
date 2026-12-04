@@ -247,6 +247,7 @@ export async function processTelemetryJob(payload: {
       poller.recordSuccess(account.id);
       return;
     } catch (err) {
+      console.warn(providerFailureLine('state probe', account.id, err));
       await poller.recordFailure(account.id, providerFailureMessage(err));
       return;
     }
@@ -360,6 +361,7 @@ export async function processTelemetryJob(payload: {
       });
       return;
     }
+    console.warn(providerFailureLine('vehicle_data', account.id, err));
     await poller.recordFailure(account.id, providerFailureMessage(err));
   }
 }
@@ -373,6 +375,23 @@ export async function processTelemetryJob(payload: {
  * a self-hosted install and exactly one fix, so the message says both, and
  * keeps Tesla's own text after it.
  */
+/**
+ * One line per failed provider call (review B9).
+ *
+ * The roles wrote five or six lines in twelve hours on the live install, so a
+ * failed poll left no trace at all. A line carries what can be acted on — the
+ * status, Tesla's category, the account — and never a token or a header.
+ */
+export function providerFailureLine(what: string, accountId: string, err: unknown): string {
+  const detail =
+    err instanceof TeslaApiError
+      ? `status=${err.status} category=${err.category}`
+      : err instanceof Error
+        ? err.message
+        : String(err);
+  return `[voltlink] provider ${what} failed for account ${accountId}: ${detail}`;
+}
+
 export function providerFailureMessage(err: unknown): string {
   if (err instanceof TeslaApiError) {
     if (err.status === 412 || err.category === 'partner_not_registered') {

@@ -4,7 +4,7 @@
 
 process.env.NODE_ENV = 'test';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { prisma } from '../src/core/db';
 import { initRedis } from '../src/core/redis';
 import { startFakeTesla, type FakeTesla } from './fakes/fakeTesla';
@@ -154,7 +154,11 @@ describe('planner: asleep cars never get vehicle_data (P-SLEEP)', () => {
 });
 
 describe('408 advances lastVehicleDataAt (P-SLEEP)', () => {
-  it('records the fetch time even when Tesla answers 408', async () => {
+  it('records the fetch time even when Tesla answers 408, and logs the failure', async () => {
+    // Review B9: the roles wrote five or six lines in twelve hours, so a
+    // failed poll left no trace. This asserts the call site logs one line with
+    // Tesla's status, not just that a formatter could.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     fake.setConnectivity(providerVehicleId, 'online');
     fake.failNext(
       `/api/1/vehicles/${providerVehicleId}/vehicle_data`,
@@ -172,6 +176,15 @@ describe('408 advances lastVehicleDataAt (P-SLEEP)', () => {
     // The account got a backoff failure recorded (no crash).
     const account = await prisma.providerAccount.findUniqueOrThrow({ where: { id: accountId } });
     expect(account.lastError).toContain('Tesla 408');
+    const lines = warn.mock.calls.map((c) => String(c[0]));
+    const line = lines.find((l) => l.includes('provider vehicle_data failed'));
+    expect(line, 'no failure line was logged').toBeDefined();
+    expect(line).toContain('status=408');
+    expect(line).toContain(accountId);
+    // Never a token or an Authorization header.
+    expect(line).not.toContain('Bearer');
+    expect(JSON.stringify(lines)).not.toContain('fake-token');
+    warn.mockRestore();
   });
 });
 
