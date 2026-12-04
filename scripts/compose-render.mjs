@@ -217,6 +217,28 @@ function loadWithIncludes(file, stack = []) {
   return deepMerge(merged, doc);
 }
 
+// Compose APPENDS these sequences when merging -f files instead of replacing
+// them. `volumes` and `ports` cost a red run each already: an overlay that
+// adds a mount or re-lists a port produced a config this renderer did not
+// match (the secrets volume is the one that caught it).
+const CONCAT_KEYS = new Set([
+  'ports',
+  'volumes',
+  'env_file',
+  'expose',
+  'dns',
+  'dns_search',
+  'tmpfs',
+  'cap_add',
+  'cap_drop',
+  'security_opt',
+  'external_links',
+  'links',
+  'devices',
+  'device_cgroup_rules',
+  'profiles',
+]);
+
 function deepMerge(base, over) {
   const out = { ...base };
   for (const [k, v] of Object.entries(over)) {
@@ -230,6 +252,8 @@ function deepMerge(base, over) {
       !Array.isArray(out[k])
     ) {
       out[k] = deepMerge(out[k], v);
+    } else if (CONCAT_KEYS.has(k) && Array.isArray(v) && Array.isArray(out[k])) {
+      out[k] = [...out[k], ...v];
     } else {
       out[k] = v;
     }
