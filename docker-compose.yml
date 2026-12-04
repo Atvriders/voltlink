@@ -131,7 +131,10 @@ x-voltlink-common: &voltlink
   image: ghcr.io/atvriders/voltlink:v1.2.0
   restart: unless-stopped
   pull_policy: always
-  init: true
+  # NO `init: true`: the image's ENTRYPOINT already runs tini (Dockerfile).
+  # Docker's own init would become PID 1 and the image's tini would log
+  # "Tini is not running as PID 1" in every container. check:compose fails if
+  # it comes back.
   read_only: true
   tmpfs:
     - /tmp

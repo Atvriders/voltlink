@@ -323,7 +323,9 @@ function checkInstallFile(src: string, model: Model, pkgVersion: string): void {
       fail(`${file}: postgres carries POSTGRES_PASSWORD — the password lives in the volume.`);
     }
     if (pg.env.get('POSTGRES_PASSWORD_FILE') !== `${SECRETS_TARGET}/postgres_password`) {
-      fail(`${file}: postgres must read POSTGRES_PASSWORD_FILE=${SECRETS_TARGET}/postgres_password.`);
+      fail(
+        `${file}: postgres must read POSTGRES_PASSWORD_FILE=${SECRETS_TARGET}/postgres_password.`,
+      );
     }
     if (pg.dependsOn.get('secrets') !== 'service_completed_successfully') {
       fail(`${file}: postgres must wait for 'secrets' to complete (the password file).`);
@@ -347,6 +349,11 @@ function checkInstallFile(src: string, model: Model, pkgVersion: string): void {
   }
   if (!model.volumesDeclared.includes('secrets')) {
     fail(`${file}: the 'secrets' volume is not declared.`);
+  }
+  // The image's ENTRYPOINT already runs tini; `init: true` makes Docker's init
+  // PID 1 and the image's tini logs a warning in every container (report §6).
+  if (/^ {4}init:\s*true\s*$/m.test(src)) {
+    fail(`${file}: sets init: true — the image's entrypoint already runs tini.`);
   }
 
   // 8. The app environment contract.
@@ -372,7 +379,9 @@ function checkInstallFile(src: string, model: Model, pkgVersion: string): void {
   }
   for (const key of ['VL_MASTER_KEYS', 'VL_MASTER_KEY_VERSION']) {
     if (ENV_KEYS.get(key)) {
-      fail(`${file}: ${key} is set in the settings block — the entrypoint reads it from the volume.`);
+      fail(
+        `${file}: ${key} is set in the settings block — the entrypoint reads it from the volume.`,
+      );
     }
   }
   const roles = [...services.values()].filter((s: Service) => s.inheritsAppEnv);
@@ -386,8 +395,12 @@ function checkInstallFile(src: string, model: Model, pkgVersion: string): void {
     }
     // Every role that authenticates reads the secrets; only the writer may not.
     if (role.name !== 'secrets') {
-      if (!role.volumes.some((v) => v.source === 'secrets' && v.ro && v.target === SECRETS_TARGET)) {
-        fail(`${file}: role '${role.name}' must mount the secrets volume read-only at ${SECRETS_TARGET}.`);
+      if (
+        !role.volumes.some((v) => v.source === 'secrets' && v.ro && v.target === SECRETS_TARGET)
+      ) {
+        fail(
+          `${file}: role '${role.name}' must mount the secrets volume read-only at ${SECRETS_TARGET}.`,
+        );
       }
       if (role.dependsOn.get('secrets') !== 'service_completed_successfully') {
         fail(`${file}: role '${role.name}' must wait for 'secrets' to complete.`);
