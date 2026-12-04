@@ -22,6 +22,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { renderCompose } from './compose-render.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const entrypoint = `${repo}docker/entrypoint.sh`;
@@ -41,17 +42,18 @@ const PG_PASSWORD = 'c'.repeat(48);
 interface RunResult {
   status: number | null;
   env: Record<string, string>;
+  argv: string[];
   stdout: string;
   stderr: string;
 }
 
 /**
- * Boots `script` for `role` against a temp secrets volume and returns the
- * environment the stub `node` was given.
+ * Boots `script` with `argv` against a temp secrets volume and returns the
+ * environment and argument list the stub `node` was given.
  */
 function run(
   script: string,
-  role: string,
+  argv: string[],
   files: Record<string, string>,
   extraEnv: Record<string, string> = {},
 ): RunResult {
@@ -60,6 +62,7 @@ function run(
   const appDir = join(root, 'app');
   const bin = join(root, 'bin');
   const out = join(root, 'env.out');
+  const argsOut = join(root, 'args.out');
   const roleFile = join(root, 'role');
   mkdirSync(secrets, { recursive: true });
   mkdirSync(appDir, { recursive: true });
@@ -70,12 +73,15 @@ function run(
 
   // The stub stands in for `node dist/<role>.cjs` (entrypoint) and for
   // `node /app/healthcheck-probe.mjs` (healthcheck): it records the environment
-  // it was handed and exits without starting anything.
+  // and argv it was handed and exits without starting anything.
   const nodeStub = join(bin, 'node');
-  writeFileSync(nodeStub, `#!/bin/sh\nenv > '${out}'\nexit 0\n`);
+  writeFileSync(
+    nodeStub,
+    `#!/bin/sh\nenv > '${out}'\nprintf '%s\\n' "$@" > '${argsOut}'\nexit 0\n`,
+  );
   chmodSync(nodeStub, 0o755);
 
-  const res = spawnSync('sh', [script, role], {
+  const res = spawnSync('sh', [script, ...argv], {
     encoding: 'utf8',
     env: {
       PATH: `${bin}:${process.env.PATH ?? ''}`,
@@ -88,22 +94,32 @@ function run(
     },
   });
 
+  const read = (path: string): string => {
+    const r = spawnSync('cat', [path], { encoding: 'utf8' });
+    return r.status === 0 ? (r.stdout ?? '') : '';
+  };
   const env: Record<string, string> = {};
   if (res.status === 0) {
-    const text = spawnSync('cat', [out], { encoding: 'utf8' }).stdout ?? '';
-    for (const line of text.split('\n')) {
+    for (const line of read(out).split('\n')) {
       const i = line.indexOf('=');
       if (i > 0) env[line.slice(0, i)] = line.slice(i + 1);
     }
   }
-  return { status: res.status, env, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+  const argLines = read(argsOut).split('\n').filter(Boolean);
+  return {
+    status: res.status,
+    env,
+    argv: argLines,
+    stdout: res.stdout ?? '',
+    stderr: res.stderr ?? '',
+  };
 }
 
 const boot = (
   role: string,
   files: Record<string, string>,
   extraEnv: Record<string, string> = {},
-): RunResult => run(entrypoint, role, files, extraEnv);
+): RunResult => run(entrypoint, [role], files, extraEnv);
 
 const freshVolume = {
   jwt_secret: JWT,
@@ -188,7 +204,7 @@ describe('docker/healthcheck.sh — the probe sees the same environment', () => 
   // running: healthcheck-probe.mjs reads process.env.DATABASE_URL, which §2 had
   // moved from the compose file into the entrypoint's own process.
   it('hands the worker probe the database URL the entrypoint would assemble', () => {
-    const { status, env } = run(healthcheck, 'worker', freshVolume);
+    const { status, env } = run(healthcheck, ['worker'], freshVolume);
     expect(status).toBe(0);
     const url = `postgresql://voltlink:${PG_PASSWORD}@postgres:5432/voltlink`;
     expect(env.DATABASE_URL).toBe(url);
@@ -198,12 +214,40 @@ describe('docker/healthcheck.sh — the probe sees the same environment', () => 
   });
 
   it('reads the role the entrypoint left behind, not a guess', () => {
-    const { env } = run(healthcheck, 'scheduler', freshVolume);
+    const { env } = run(healthcheck, ['scheduler'], freshVolume);
     expect(env.DATABASE_URL).toBeDefined();
   });
 
   it('does not probe (and does not need the volume) for a role that only exits', () => {
-    const { status } = run(healthcheck, 'migrate', {});
+    const { status } = run(healthcheck, ['migrate'], {});
     expect(status).toBe(0);
+  });
+});
+
+describe('`docker compose run --rm secrets <subcommand>`', () => {
+  // `run` REPLACES the service's command. Without the role pinned in the
+  // service's entrypoint, `secrets rotate` arrives as the entrypoint's first
+  // argument — the ROLE — and exits 64 with "unknown role 'rotate'". Six
+  // documents promise that command; nothing ran it, because nothing ran the
+  // entrypoint outside the image.
+  it('reaches the CLI as a subcommand, not as a role', () => {
+    const { status, argv } = run(entrypoint, ['secrets', 'rotate'], freshVolume);
+    expect(status).toBe(0);
+    expect(argv).toEqual(['dist/cli/secrets.cjs', 'rotate']);
+  });
+
+  it('still defaults a bare boot of the service to generate', () => {
+    const { argv } = run(entrypoint, ['secrets'], freshVolume);
+    expect(argv).toEqual(['dist/cli/secrets.cjs', 'generate']);
+  });
+
+  it('is pinned by the compose file, so `run` cannot turn a subcommand into a role', () => {
+    const out = renderCompose([`${repo}docker-compose.yml`], { env: {} });
+    const secrets = out.services.secrets!;
+    // entrypoint + command is exactly the argv the container gets
+    const entrypointArgv = secrets.entrypoint as string[];
+    expect(entrypointArgv.at(-1)).toBe('secrets');
+    expect(entrypointArgv[0]).toBe('/usr/bin/tini');
+    expect(entrypointArgv).toContain('/usr/local/bin/voltlink-entrypoint');
   });
 });

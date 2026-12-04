@@ -7,6 +7,9 @@ export interface RenderedService {
   networks: string[];
   ports: string[];
   volumes: string[];
+  /** entrypoint + command is the container argv; `run` replaces command. */
+  entrypoint: string[];
+  command: string[];
   profiles: string[];
 }
 

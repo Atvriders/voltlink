@@ -328,6 +328,11 @@ export function renderCompose(files, options = {}) {
       networks: Array.isArray(svc.networks) ? svc.networks : [],
       ports: Array.isArray(svc.ports) ? svc.ports : [],
       volumes: Array.isArray(svc.volumes) ? svc.volumes : [],
+      // The container's argv is entrypoint + command. `docker compose run ...`
+      // REPLACES command, so anything a `run` subcommand must survive belongs
+      // in the entrypoint — the secrets role is pinned there (check:compose).
+      entrypoint: Array.isArray(svc.entrypoint) ? svc.entrypoint : [],
+      command: Array.isArray(svc.command) ? svc.command : [],
       profiles,
     };
   }

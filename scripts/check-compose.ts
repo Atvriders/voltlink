@@ -51,6 +51,8 @@ interface Service {
   build: boolean;
   profiles: string[];
   healthcheck: boolean;
+  /** Flow-style list on one line: `entrypoint: ['a', 'b']`. */
+  entrypoint: string[];
 }
 
 interface Model {
@@ -94,6 +96,7 @@ export function parse(src: string): Model {
         build: false,
         profiles: [],
         healthcheck: false,
+        entrypoint: [],
       };
       services.set(name, s);
     }
@@ -155,6 +158,17 @@ export function parse(src: string): Model {
       continue;
     }
     if (/^\s{4}<<:\s*\*\w+\s*$/.test(line)) continue; // other service anchors
+    // `docker compose run <svc> <cmd>` replaces the command, so a subcommand
+    // only survives if the role is pinned here. Flow style on one line keeps
+    // this line-based parser honest.
+    const mEntry = line.match(/^ {4}entrypoint:\s*\[(.*)\]\s*$/);
+    if (mEntry) {
+      for (const item of mEntry[1]!.split(',')) {
+        const v = item.trim().replace(/^'(.*)'$/, '$1');
+        if (v) svc.entrypoint.push(v);
+      }
+      continue;
+    }
     if (/^\s{4}build:/.test(line)) {
       svc.build = true;
       continue;
@@ -345,6 +359,17 @@ function checkInstallFile(src: string, model: Model, pkgVersion: string): void {
     }
     if (!writer.volumes.some((v) => v.source === 'pgdata' && v.ro)) {
       fail(`${file}: the secrets service needs pgdata read-only to detect an existing database.`);
+    }
+    // R2-SECRETS/RUN: `docker compose run --rm secrets rotate` is promised in
+    // six documents. `run` replaces `command`, so the subcommand would arrive
+    // as the entrypoint's first argument — the role — and exit 64 with
+    // "unknown role 'rotate'". The role has to be pinned in the entrypoint.
+    if (writer.entrypoint.at(-1) !== 'secrets') {
+      fail(
+        `${file}: the secrets service must pin its role in the entrypoint ` +
+          "(entrypoint: ['/usr/bin/tini', '--', '/usr/local/bin/voltlink-entrypoint', 'secrets']), " +
+          'so that `docker compose run --rm secrets rotate` reaches the CLI.',
+      );
     }
   }
   if (!model.volumesDeclared.includes('secrets')) {

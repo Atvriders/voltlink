@@ -157,6 +157,14 @@ services:
     <<: *voltlink
     user: '0:0'
     restart: 'no'
+    # `docker compose run --rm secrets rotate` REPLACES `command`, so without
+    # this the subcommand arrives as the entrypoint's first argument — the ROLE
+    # — and exits 64 with "unknown role 'rotate'". Pinning the role in the
+    # entrypoint means every documented command works verbatim: the entrypoint
+    # always sees ["secrets", <subcommand>], on `up` and on `run` alike.
+    # check:compose enforces this, so it cannot be dropped in a refactor.
+    entrypoint: ['/usr/bin/tini', '--', '/usr/local/bin/voltlink-entrypoint', 'secrets']
+    command: ['generate']
     environment:
       VL_ROLE: secrets
       SECRETS_DIR: /run/voltlink/secrets
