@@ -1225,7 +1225,38 @@ jobs:
           echo "migration rows: $BEFORE -> $AFTER (adopted, not yet rotated)"
           # Then the rotation the guide mandates for this case.
           docker compose -p voltlink-c run --rm secrets rotate
-          docker compose -p voltlink-c up -d --wait --force-recreate
+          # Review 2.2: finish with EXACTLY the command the guide prints, and
+          # prove it restarts the app containers. `up -d` alone leaves a running
+          # container alone when its configuration has not changed, so
+          # web/worker/scheduler keep the old DATABASE_URL and master key in
+          # their environment and fail later, whenever the pool reconnects.
+          RESTART=$(grep -ho 'docker compose up -d --wait --force-recreate' ../docs/UPGRADING.md | head -1)
+          if [ -z "$RESTART" ]; then
+            echo '::error::UPGRADING no longer prints the post-rotate restart command'
+            exit 1
+          fi
+          started() {
+            docker inspect -f '{{.State.StartedAt}}' "voltlink-c-$1-1"
+          }
+          BEFORE_WEB=$(started web)
+          BEFORE_WORKER=$(started worker)
+          BEFORE_SCHEDULER=$(started scheduler)
+          # The documented command carries no project name: a real install's
+          # directory is its compose project, so name it the way an install would.
+          COMPOSE_PROJECT_NAME=voltlink-c sh -c "$RESTART"
+          if [ "$(started web)" = "$BEFORE_WEB" ]; then
+            echo '::error::web was not recreated by the documented restart'
+            exit 1
+          fi
+          if [ "$(started worker)" = "$BEFORE_WORKER" ]; then
+            echo '::error::worker was not recreated by the documented restart'
+            exit 1
+          fi
+          if [ "$(started scheduler)" = "$BEFORE_SCHEDULER" ]; then
+            echo '::error::scheduler was not recreated by the documented restart'
+            exit 1
+          fi
+          echo 'the documented restart recreated web, worker and scheduler'
           SMOKE_EMAIL='upgrade-c@example.invalid' SMOKE_PASSWORD='smoke-password-12345' \
             node ../scripts/smoke.mjs
           docker compose -p voltlink-c down -v
