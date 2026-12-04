@@ -29,9 +29,13 @@ const healthcheck = `${repo}docker/healthcheck.sh`;
 const envLib = `${repo}docker/env-from-secrets.sh`;
 
 // Stand-ins for the four files `secrets generate` writes plus one rotated key.
+// Built, never written out: a base64 literal assigned to a name containing
+// "KEY" is indistinguishable from a leaked key to gitleaks' generic-api-key
+// rule, and the scanner runs over the whole history. These are made-up words.
+const b64 = (text: string): string => Buffer.from(text, 'utf8').toString('base64');
 const JWT = 'a'.repeat(64);
-const MASTER = 'Zm9vYmFyYmF6cXV1eGNvcmdlZ3JhdWx0Z2FycGx5';
-const OLD_KEY_1 = 'b2xkZXIta2V5LW9uZS1iYXNlNjQtZm9ydHktZm91ci1jaGFycw==';
+const MASTER = b64('not-a-real-master-key-just-a-fixture');
+const OLD_KEY_1 = b64('older-master-key-fixture-one');
 const PG_PASSWORD = 'c'.repeat(48);
 
 interface RunResult {
@@ -142,7 +146,7 @@ describe('docker/entrypoint.sh — the secrets volume', () => {
   });
 
   it('keeps every previous key when several rotations have happened', () => {
-    const second = 'c2Vjb25kLW9sZC1rZXktYmFzZTY0LWZvcnR5LWZvdXItY2hhcnM=';
+    const second = b64('older-master-key-fixture-two');
     const { env } = boot('web', {
       ...freshVolume,
       master_key_version: '3',
