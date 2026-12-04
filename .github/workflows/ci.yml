@@ -1132,7 +1132,20 @@ jobs:
           sed -i "s|^  VL_SETUP_TOKEN: .*|  VL_SETUP_TOKEN: '$SETUP_TOKEN'|" docker-compose.yml
           docker compose -p voltlink-c up -d --wait --force-recreate \
             2>&1 | tee /tmp/upgrade-c-up.log
-          grep -q 'published v1.2.0 default secrets were' /tmp/upgrade-c-up.log
+          # `up -d` prints container STATE, never a container's stdout, so the
+          # adoption warning — written by the one-shot `secrets` role — is not
+          # in that log. Reading only it made this case fail on correct
+          # behaviour (run 47282313467), the same blindness that hid the
+          # master_key_version ring bug. Read the role's own log, and print it
+          # when the assertion fails so the next person does not have to guess.
+          docker compose -p voltlink-c logs --no-color secrets \
+            > /tmp/upgrade-c-secrets.log 2>&1 || true
+          if ! grep -q 'published v1.2.0 default secrets were' \
+            /tmp/upgrade-c-up.log /tmp/upgrade-c-secrets.log; then
+            echo '::error::the adoption warning never appeared; secrets log:' >&2
+            cat /tmp/upgrade-c-secrets.log >&2 || true
+            exit 1
+          fi
           AFTER=$(docker compose -p voltlink-c exec -T postgres \
             psql -U voltlink -d voltlink -tAc "SELECT count(*) FROM _prisma_migrations")
           test "$AFTER" -ge "${BEFORE:-0}"
