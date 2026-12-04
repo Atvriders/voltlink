@@ -150,10 +150,11 @@ dump without `VL_MASTER_KEY` cannot restore encrypted values, and without
 [BACKUP_RESTORE.md](BACKUP_RESTORE.md).
 
 To upgrade: download the new `docker-compose.yml`, copy your `PUBLIC_URL` and
-any other setting you changed into it, then `docker compose pull &&
-docker compose up -d --wait`. There are no secrets to copy — they live in the
+any other setting you changed into it. **Pick your case in
+[UPGRADING.md](UPGRADING.md) before you run `up`** — case a, b, c or d decides
+what you run first — then `docker compose pull && docker compose up -d --wait`.
+From this release on there are no secrets to copy: they live in the `secrets`
 volume, and the new file reads the same one. The schema migrates itself.
-Details and the three upgrade cases: [UPGRADING.md](UPGRADING.md).
 
 ## 10. Rotating the secrets
 
@@ -167,8 +168,10 @@ docker compose run --rm secrets rotate
 It ALTERs the role with a fresh password, then replaces `postgres_password`,
 `jwt_secret` and `master_key` in the volume, keeping the old master key as the
 previous version so data sealed under it still decrypts. Everyone is signed
-out; nothing is lost. Finish with `docker compose up -d --wait` so the roles
-pick up the new values.
+out; nothing is lost. Finish with
+`docker compose up -d --wait --force-recreate` so the roles pick up the new
+values — plain `up -d` leaves a running container alone when its configuration
+has not changed, and the old values stay in its environment.
 
 `docker compose run --rm secrets rotate-postgres` rotates only the database
 password.
@@ -187,7 +190,52 @@ The web role refuses to boot on any published default secret when `PUBLIC_URL`
 is not localhost, which is what catches an install that was restored from an
 old file.
 
-## 11. Stop, reset, uninstall
+## 11. No `docker compose`? Stack managers and plain Docker
+
+Portainer, TrueNAS, Synology and similar tools run the containers but cannot run
+`docker compose run`, which is what `secrets import` and `secrets rotate` use.
+The same one-shot roles work through `docker run`. Set the image to the one your
+stack runs, and the project name to your stack's, so the volumes resolve:
+
+```bash
+PROJECT=voltlink                          # your stack's project name
+IMAGE=ghcr.io/atvriders/voltlink:v1.2.0   # the image your stack file uses
+
+# One-time import, with the values from your old file (UPGRADING.md, case a/d):
+docker run --rm --network "${PROJECT}_internal" \
+  -v "${PROJECT}_secrets:/run/voltlink/secrets" \
+  -e POSTGRES_HOST=postgres -e SECRETS_DIR=/run/voltlink/secrets \
+  -e POSTGRES_PASSWORD="$PG" -e JWT_SECRET="$JWT" -e VL_MASTER_KEY="$MK" \
+  "$IMAGE" secrets import
+
+# Rotation: the database password first, then every file.
+docker run --rm --network "${PROJECT}_internal" \
+  -v "${PROJECT}_secrets:/run/voltlink/secrets" \
+  -e POSTGRES_HOST=postgres -e SECRETS_DIR=/run/voltlink/secrets \
+  "$IMAGE" secrets rotate
+```
+
+Then recreate the app containers from the stack manager's UI — "recreate", not
+"restart": `rotate` changes the volume, and a restarted container keeps the old
+values in its environment.
+
+**A bind-mounted database needs one more line.** If your stack file mounts a
+host directory for `pgdata` instead of a named volume, mount that same directory
+**read-only** into the `secrets` service as well:
+
+```yaml
+secrets:
+  volumes:
+    - secrets:/run/voltlink/secrets
+    - <your pgdata bind>:/var/lib/postgresql/data:ro
+```
+
+The service uses that read-only mount for one thing: to notice that a database
+already exists. Without it the service sees an empty `pgdata`, decides this is a
+fresh install, generates new secrets, and the database rejects them — which
+looks exactly like a wrong password.
+
+## 12. Stop, reset, uninstall
 
 ```bash
 docker compose down       # keeps the database and secrets volumes
@@ -197,7 +245,7 @@ docker compose down -v    # deletes both — and everything in the database with
 Deleting the volumes without a backup of `secrets` means the data you backed up
 can never be decrypted, so back up both volumes together (§9).
 
-## 12. Troubleshooting
+## 13. Troubleshooting
 
 The roles fail closed with a message that names the fix. The common ones:
 

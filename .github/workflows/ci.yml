@@ -1023,9 +1023,10 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - name: 'Upgrade case a: v1.1.2 with a .env, values carried into the file'
+      - name: 'Upgrade case a: v1.1.2 with a .env — wrong order first, then import'
         run: |
           set -e
+          set -o pipefail
           mkdir -p upgrade-a && cd upgrade-a
           # 1) v1.1.2's OWN compose file, from its own tag, with a .env exactly
           #    as that release documented it.
@@ -1051,9 +1052,12 @@ jobs:
           # v1.1.2's demo provider returns 'accepted' with no confirmation step.
           SMOKE_ALLOW_ACCEPTED=1 SMOKE_SETUP_TOKEN="$SETUP_TOKEN" \
             SMOKE_EMAIL='upgrade@example.invalid' node ../scripts/smoke.mjs
-          # 2) The upgrade UPGRADING.md documents for case a: the same values,
-          #    imported from the old .env into the secrets volume. The new file
-          #    holds no secret at all.
+          # 2) THE WRONG ORDER, on purpose: swap to the new file and run `up`
+          #    without importing. UPGRADING used to tell everyone to do this,
+          #    and it left the volume holding the adopted v1.2.0 defaults while
+          #    the database kept its own password — with the warning's own
+          #    remedy answering "kept existing". It must fail here, loudly and
+          #    actionably.
           cp ../docker-compose.yml .
           sed -i "s|^  PUBLIC_URL: .*|  PUBLIC_URL: http://127.0.0.1:3110|" docker-compose.yml
           sed -i "s|^  VL_ALLOW_INSECURE_HTTP: .*|  VL_ALLOW_INSECURE_HTTP: 'true'|" docker-compose.yml
@@ -1063,9 +1067,32 @@ jobs:
           # image swap.
           cp ../docker-compose.ci.yml .
           printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml\n' > .env
+          if docker compose -p voltlink-a up -d --wait >/tmp/wrong-order-up.log 2>&1; then
+            echo '::error::the wrong-order upgrade was supposed to fail and did not'
+            exit 1
+          fi
+          docker compose -p voltlink-a logs --no-color migrate > /tmp/wrong-order-migrate.log 2>&1 || true
+          if ! grep -q 'the database rejected the password' /tmp/wrong-order-migrate.log; then
+            echo '::error::the wrong-order upgrade failed without the password hint'
+            cat /tmp/wrong-order-migrate.log
+            exit 1
+          fi
+          if ! grep -q 'docs/UPGRADING.md' /tmp/wrong-order-migrate.log; then
+            echo '::error::the hint does not point at the case table'
+            cat /tmp/wrong-order-migrate.log
+            exit 1
+          fi
+          echo 'wrong order fails with an actionable hint'
+          # The volume now holds the adopted published defaults, which is the
+          # state that used to be a dead end.
+          # 3) The remedy the hint names. It must REPLACE the adopted defaults.
           docker compose -p voltlink-a run --rm \
             -e POSTGRES_PASSWORD="$PGP" -e JWT_SECRET="$JWT" -e VL_MASTER_KEY="$MK" \
-            secrets import
+            secrets import | tee /tmp/import-after-wrong-order.log
+          if ! grep -q 'replaced' /tmp/import-after-wrong-order.log; then
+            echo '::error::import did not replace the adopted defaults'
+            exit 1
+          fi
           # Compose recreates the project networks on upgrade; unchanged
           # services keep the old attachment unless they are recreated.
           docker compose -p voltlink-a up -d --wait --force-recreate
@@ -1202,6 +1229,64 @@ jobs:
           SMOKE_EMAIL='upgrade-c@example.invalid' SMOKE_PASSWORD='smoke-password-12345' \
             node ../scripts/smoke.mjs
           docker compose -p voltlink-c down -v
+
+      - name: 'Upgrade case d: v1.2.0 with your own values — import before up'
+        run: |
+          set -e
+          set -o pipefail
+          mkdir -p upgrade-d && cd upgrade-d
+          # A v1.2.0 install whose owner replaced the published literals with
+          # their own values. This is the layout a stack manager makes common,
+          # and it was not documented at all until review 2.1.
+          git show v1.2.0:docker-compose.yml > docker-compose.yml
+          PGP=$(openssl rand -hex 24)
+          JWT=$(openssl rand -hex 32)
+          MK=$(openssl rand -base64 32)
+          SETUP_TOKEN=$(openssl rand -hex 24)
+          sed -i "s|^  POSTGRES_PASSWORD: .*|  POSTGRES_PASSWORD: '$PGP'|" docker-compose.yml
+          sed -i "s|^  JWT_SECRET: .*|  JWT_SECRET: '$JWT'|" docker-compose.yml
+          sed -i "s|^  VL_MASTER_KEY: .*|  VL_MASTER_KEY: '$MK'|" docker-compose.yml
+          sed -i "s|^  PUBLIC_URL: .*|  PUBLIC_URL: http://127.0.0.1:3110|" docker-compose.yml
+          sed -i "s|^  VL_ALLOW_INSECURE_HTTP: .*|  VL_ALLOW_INSECURE_HTTP: 'true'|" docker-compose.yml
+          sed -i "s|^  VL_SETUP_TOKEN: .*|  VL_SETUP_TOKEN: '$SETUP_TOKEN'|" docker-compose.yml
+          # No CI overlay for the v1.2.0 phase: it declares a `secrets` service
+          # this release did not have (review 2.10). Tag the local image as the
+          # reference the file names and never pull.
+          docker tag voltlink:ci ghcr.io/atvriders/voltlink:v1.2.0
+          docker pull -q postgres:17-alpine
+          docker pull -q redis:7-alpine
+          docker compose -p voltlink-d up -d --pull never --wait
+          BEFORE=$(docker compose -p voltlink-d exec -T postgres \
+            psql -U voltlink -d voltlink -tAc "SELECT count(*) FROM _prisma_migrations")
+          test "${BEFORE:-0}" -ge 1
+          echo "v1.2.0 (own values) migration rows: $BEFORE"
+          # v1.2.0's demo provider returns 'accepted' with no confirmation step.
+          SMOKE_ALLOW_ACCEPTED=1 SMOKE_SETUP_TOKEN="$SETUP_TOKEN" \
+            SMOKE_EMAIL='upgrade-d@example.invalid' node ../scripts/smoke.mjs
+          # The upgrade, in the order the case table demands: import FIRST, so
+          # the adoption never runs and the volume never holds a password this
+          # database cannot open.
+          cp ../docker-compose.yml .
+          sed -i "s|^  PUBLIC_URL: .*|  PUBLIC_URL: http://127.0.0.1:3110|" docker-compose.yml
+          sed -i "s|^  VL_ALLOW_INSECURE_HTTP: .*|  VL_ALLOW_INSECURE_HTTP: 'true'|" docker-compose.yml
+          sed -i "s|^  VL_SETUP_TOKEN: .*|  VL_SETUP_TOKEN: '$SETUP_TOKEN'|" docker-compose.yml
+          cp ../docker-compose.ci.yml .
+          printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml\n' > .env
+          docker compose -p voltlink-d run --rm \
+            -e POSTGRES_PASSWORD="$PGP" -e JWT_SECRET="$JWT" -e VL_MASTER_KEY="$MK" \
+            secrets import | tee /tmp/import-d.log
+          if ! grep -q 'imported postgres_password, jwt_secret, master_key' /tmp/import-d.log; then
+            echo '::error::import did not write all three values into the empty volume'
+            exit 1
+          fi
+          docker compose -p voltlink-d up -d --wait --force-recreate
+          AFTER=$(docker compose -p voltlink-d exec -T postgres \
+            psql -U voltlink -d voltlink -tAc "SELECT count(*) FROM _prisma_migrations")
+          test "$AFTER" -ge "${BEFORE:-0}"
+          echo "migration rows: $BEFORE -> $AFTER (imported, never adopted)"
+          SMOKE_EMAIL='upgrade-d@example.invalid' SMOKE_PASSWORD='smoke-password-12345' \
+            node ../scripts/smoke.mjs
+          docker compose -p voltlink-d down -v
 
   promote:
     runs-on: ubuntu-latest

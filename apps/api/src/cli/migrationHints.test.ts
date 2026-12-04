@@ -18,13 +18,18 @@ describe('migration failure hints', () => {
     expect(isAuthFailure(undefined)).toBe(false);
   });
 
-  it('names the two places the password lives, the volume and the fresh start', () => {
+  it('points at the volume, the case table and the destructive option last', () => {
     const hint = authFailureHint();
-    expect(hint).toContain('POSTGRES_PASSWORD');
-    expect(hint).toContain('DATABASE_URL');
-    expect(hint).toContain('pgdata');
+    expect(hint).toContain('secrets` volume');
     expect(hint).toContain('docs/UPGRADING.md');
+    expect(hint).toContain('--force-recreate');
     expect(hint).toContain('down -v');
+    // The password is not in the compose file any more; saying so is what stops
+    // the old "make DATABASE_URL match" advice from being followed.
+    expect(hint).toContain('nothing in docker-compose.yml holds it');
+    // down -v is the last resort, and it says what it destroys.
+    expect(hint.indexOf('down -v')).toBeGreaterThan(hint.indexOf('docs/UPGRADING.md'));
+    expect(hint).toContain('DELETES');
     // No secret and no stack trace: this string is printed to the operator.
     expect(hint).not.toMatch(/at \/app|28P01/);
   });

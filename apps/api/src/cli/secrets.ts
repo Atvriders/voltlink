@@ -25,7 +25,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { PUBLISHED_DEFAULTS } from '../core/publishedDefaults';
+import { PUBLISHED_DEFAULTS, PUBLISHED_DEFAULT_SETS } from '../core/publishedDefaults';
 
 export const APP_UID = 10001;
 export const SECRETS_DIR = process.env.SECRETS_DIR || '/run/voltlink/secrets';
@@ -124,6 +124,7 @@ export function generateSecrets(dir: string, databaseAlreadyExists: boolean): Ge
       };
 
   for (const name of missing) writeSecretFile(dir, name, values[name]);
+  for (const name of missing) recordOrigin(dir, name, adoptPublished ? 'adopted' : 'generated');
   writeVersionFileIfMissing(dir, DEFAULT_VERSION);
 
   if (adoptPublished) {
@@ -168,12 +169,75 @@ export function previousKeys(dir: string): string[] {
 
 export interface ImportResult {
   written: SecretName[];
+  replaced: SecretName[];
   skipped: SecretName[];
+}
+
+/**
+ * Where a secret file came from. The point is `import`: it is a one-time move
+ * of a *user's* values, so it may overwrite a value this role guessed (an
+ * adopted published default) or an earlier import — but never one that
+ * `generate` or `rotate` created, because that value exists nowhere else and
+ * overwriting it locks the install out of its own database.
+ *
+ * Without this, running `up` before `import` (which UPGRADING used to tell
+ * everyone to do) left the volume holding the adopted v1.2.0 defaults, and the
+ * warning's own remedy answered "kept existing" for all three.
+ */
+export type SecretOrigin = 'generated' | 'adopted' | 'imported' | 'rotated';
+export const ORIGIN_FILE = 'origin';
+
+export function readOrigins(dir: string): Map<string, SecretOrigin> {
+  const origins = new Map<string, SecretOrigin>();
+  const raw = readSecretFile(dir, ORIGIN_FILE);
+  if (!raw) return origins;
+  for (const line of raw.split('\n')) {
+    const [name, origin] = line.split('=');
+    if (name && origin) origins.set(name.trim(), origin.trim() as SecretOrigin);
+  }
+  return origins;
+}
+
+export function recordOrigin(dir: string, name: SecretName, origin: SecretOrigin): void {
+  const origins = readOrigins(dir);
+  origins.set(name, origin);
+  const body = [...origins.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([n, o]) => `${n}=${o}`)
+    .join('\n');
+  replaceSecretFile(dir, ORIGIN_FILE, body);
+}
+
+/**
+ * True when `import` may overwrite this file: it holds a value this role
+ * guessed (adopted published defaults) or an earlier import, and never a
+ * generated or rotated value.
+ *
+ * A volume written before this record existed has no origin file, so fall back
+ * to recognising the published defaults by value — that is exactly what
+ * `generate` adopts when it finds a database and no secrets.
+ */
+export function importMayReplace(dir: string, name: SecretName, current: string | null): boolean {
+  const origin = readOrigins(dir).get(name);
+  if (origin) return origin === 'adopted' || origin === 'imported';
+  if (current === null) return true;
+  return isPublishedDefault(name, current);
+}
+
+function isPublishedDefault(name: SecretName, value: string): boolean {
+  const key =
+    name === 'postgres_password'
+      ? 'POSTGRES_PASSWORD'
+      : name === 'jwt_secret'
+        ? 'JWT_SECRET'
+        : 'VL_MASTER_KEY';
+  return PUBLISHED_DEFAULT_SETS.some((set) => set[key] === value);
 }
 
 /** One-time migration from a v1.1.x `.env`; the values arrive as env vars. */
 export function importSecrets(dir: string, source: Partial<Record<string, string>>): ImportResult {
   const written: SecretName[] = [];
+  const replaced: SecretName[] = [];
   const skipped: SecretName[] = [];
   const mapping: Record<SecretName, string | undefined> = {
     postgres_password: source.POSTGRES_PASSWORD,
@@ -183,20 +247,32 @@ export function importSecrets(dir: string, source: Partial<Record<string, string
   for (const name of SECRET_FILES) {
     const value = mapping[name]?.trim();
     if (!value) continue;
-    if (readSecretFile(dir, name) !== null) {
-      skipped.push(name);
-      continue;
-    }
     if (name === 'master_key' && Buffer.from(value, 'base64').length !== 32) {
       throw new Error('VL_MASTER_KEY must be 32 bytes when base64-decoded; nothing was imported.');
     }
+    const current = readSecretFile(dir, name);
+    if (current !== null) {
+      if (!importMayReplace(dir, name, current)) {
+        skipped.push(name);
+        continue;
+      }
+      if (current === value) {
+        recordOrigin(dir, name, 'imported');
+        continue;
+      }
+      replaceSecretFile(dir, name, value);
+      recordOrigin(dir, name, 'imported');
+      replaced.push(name);
+      continue;
+    }
     writeSecretFile(dir, name, value);
+    recordOrigin(dir, name, 'imported');
     written.push(name);
   }
   if (readSecretFile(dir, 'master_key_version') === null) {
     writeSecretFile(dir, 'master_key_version', String(DEFAULT_VERSION));
   }
-  return { written, skipped };
+  return { written, replaced, skipped };
 }
 
 export interface RotateResult {
@@ -217,15 +293,18 @@ export async function rotateSecrets(
   const newPassword = hex(24);
   await alterRole(newPassword);
   replaceSecretFile(dir, 'postgres_password', newPassword);
+  recordOrigin(dir, 'postgres_password', 'rotated');
 
   const oldVersion = currentKeyVersion(dir);
   const oldKey = readSecretFile(dir, 'master_key');
   if (oldKey) writeSecretFile(dir, `master_key_v${oldVersion}`, oldKey);
   replaceSecretFile(dir, 'master_key', base64Key());
+  recordOrigin(dir, 'master_key', 'rotated');
   const newVersion = oldVersion + 1;
   replaceSecretFile(dir, 'master_key_version', String(newVersion));
 
   replaceSecretFile(dir, 'jwt_secret', hex(32));
+  recordOrigin(dir, 'jwt_secret', 'rotated');
   return { databasePassword: true, masterKeyVersion: newVersion, jwtSecret: true };
 }
 
@@ -237,6 +316,7 @@ export async function rotateDatabasePassword(
   const newPassword = hex(24);
   await alterRole(newPassword);
   replaceSecretFile(dir, 'postgres_password', newPassword);
+  recordOrigin(dir, 'postgres_password', 'rotated');
 }
 
 async function alterRoleWithPassword(newPassword: string): Promise<void> {
@@ -278,8 +358,17 @@ async function main(): Promise<void> {
       const result = importSecrets(SECRETS_DIR, process.env);
       console.log(
         `[voltlink] secrets: imported ${result.written.join(', ') || 'nothing'}` +
-          (result.skipped.length ? ` (kept existing: ${result.skipped.join(', ')})` : ''),
+          (result.replaced.length ? `; replaced ${result.replaced.join(', ')}` : '') +
+          (result.skipped.length
+            ? ` (kept existing live values: ${result.skipped.join(', ')})`
+            : ''),
       );
+      if (result.skipped.length > 0) {
+        console.log(
+          '[voltlink] those values were created here and exist nowhere else, so import ' +
+            'keeps them. To change them deliberately, use: docker compose run --rm secrets rotate',
+        );
+      }
       return;
     }
     case 'rotate': {
@@ -287,13 +376,17 @@ async function main(): Promise<void> {
       console.log(
         `[voltlink] secrets: rotated the database password, JWT_SECRET and ` +
           `VL_MASTER_KEY (now version ${result.masterKeyVersion}); everyone is signed out. ` +
-          'Restart the app roles: docker compose up -d --wait',
+          'Recreate the app roles so they pick the new values up: ' +
+          'docker compose up -d --wait --force-recreate',
       );
       return;
     }
     case 'rotate-postgres': {
       await rotateDatabasePassword(SECRETS_DIR, alterRoleWithPassword);
-      console.log('[voltlink] secrets: rotated the database password; restart the app roles.');
+      console.log(
+        '[voltlink] secrets: rotated the database password; recreate the app roles: ' +
+          'docker compose up -d --wait --force-recreate',
+      );
       return;
     }
     default:
