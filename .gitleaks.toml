@@ -53,8 +53,19 @@
 #
 # Scoped by path on purpose: if these values ever reappear in a new compose
 # file, a fixture or a test, the scan still fails.
+#
+# `condition = 'AND'` is load-bearing and its absence was a real hole: without
+# it gitleaks ORs `paths` with `regexes`, so ANY finding in docker-compose.yml
+# was allowlisted whatever the value. Measured with 8.30.1 on a planted
+# `ghp_…` token: without AND the compose copy is not reported, with AND it is.
+#
+# CAREFUL: `gitleaks dir` (directory mode) does NOT honour `condition` — the
+# same planted token stays unreported there while `gitleaks git` reports it.
+# CI runs `gitleaks git --log-opts=--all`, and any regression check for this
+# allowlist has to run in git mode too or it will pass for the wrong reason.
 [[allowlists]]
   description = 'v1.2.0 published defaults: the recognition list and its history'
+  condition = 'AND'
   regexTarget = 'match'
   regexes = [
     '34049cde44baaf9b32d03fb3451a074d5296e1c1b4d53494',

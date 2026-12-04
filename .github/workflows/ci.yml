@@ -723,6 +723,36 @@ jobs:
           curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o /tmp/gitleaks.tgz
           tar -xzf /tmp/gitleaks.tgz -C /tmp gitleaks
           /tmp/gitleaks git --log-opts=--all --config .gitleaks.toml
+      # Review 2.3: the path-scoped allowlist is only safe with
+      # `condition = 'AND'`. Without it gitleaks ORs `paths` with `regexes`, so
+      # EVERY finding in docker-compose.yml (or publishedDefaults.ts) is
+      # allowlisted, whatever the value — a planted token there went
+      # unreported. Plant one in a throwaway repository and require a finding.
+      #
+      # It must run in GIT mode: `gitleaks dir` ignores `condition` and reports
+      # nothing for this file even with the fix in place, so a dir-mode check
+      # would pass for the wrong reason (measured on 8.30.1).
+      - name: The compose allowlist still reports a planted secret
+        run: |
+          set -eu
+          work="$(mktemp -d)"
+          cd "$work"
+          git init -q .
+          git config user.email ci@example.invalid
+          git config user.name ci
+          printf 'services:\n  web:\n    environment:\n      PLANTED: ghp_%s\n' \
+            "$(openssl rand -hex 18)" > docker-compose.yml
+          git add -A
+          git commit -qm 'planted secret'
+          cp "$GITHUB_WORKSPACE/.gitleaks.toml" .
+          /tmp/gitleaks git . --log-opts=--all --config .gitleaks.toml \
+            --no-banner --report-format json --report-path report.json || true
+          if ! grep -qE '"File": *"docker-compose.yml"' report.json; then
+            echo '::error::gitleaks did not report a planted token in docker-compose.yml'
+            cat report.json || true
+            exit 1
+          fi
+          echo 'planted token in docker-compose.yml is reported'
 
   publish:
     runs-on: ubuntu-latest
