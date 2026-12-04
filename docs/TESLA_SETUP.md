@@ -157,6 +157,36 @@ A hard floor of 60 s between two billed requests applies to every state, so no
 combination of driving, command and re-check can bill more than 60 times an
 hour.
 
+### A car that does not sleep
+
+The free probe answers only online, asleep or offline: **it cannot see a
+drive**. A car that stays awake while parked — Sentry mode, Camp or Dog mode,
+plugged in with a weak sleep policy, or a third-party app that keeps waking it —
+is therefore read on the re-check cadence, not the driving one.
+
+What that means in practice, for such a car:
+
+- a drive is **not missed**, but its first read can be late: measured over 300
+  simulated days, 18–25 minutes after the wheels turn for 20–25 minute drives,
+  and worse for 10-minute drives (a short drive can start and end between two
+  re-checks);
+- it costs about 50–90 billed reads a day, never more than the 150-request
+  default cap;
+- v1.2.0 read an awake parked car every 5 minutes instead, which is why this is
+  a behaviour change and not a bug: that cadence never let the car sleep and
+  spent the whole allowance by early afternoon.
+
+A shorter re-check (15 minutes) removes most of the lateness and roughly doubles
+the cost — 100–135 billed reads a day per awake car, so two such cars on one
+account exceed the default cap. The 30-minute default is deliberate; change
+`suspendSec` only if you accept that trade.
+
+Every wake has a cost of its own. A 3-minute wake keeps the car awake for about
+24 minutes afterwards, and during that time it is read at the driving cadence. A
+car that wakes itself every two hours costs 75–82 billed reads a day and is
+awake for about 4.8 hours of it. That is not a fault; it is what "keep the car
+awake" means.
+
 ### Daily budget
 
 `TESLA_DAILY_BUDGET_USD` caps billed `vehicle_data` requests per Tesla account

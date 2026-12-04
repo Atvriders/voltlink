@@ -270,6 +270,27 @@ describe('POLL-01/POLL-02: a day of polling', () => {
     expect(day.billedAt.length).toBeLessThanOrEqual(52);
   });
 
+  // Review 2.7(b): the free probe cannot see a drive, so a car that stays
+  // awake while parked is only read at the 30-minute re-check. That is a
+  // behaviour change from v1.2.0, which read an awake car every 5 minutes, so
+  // it is pinned here: the bound cannot silently get worse.
+  it('POLL-01: an always-online car is read within one suspension plus one probe', () => {
+    const day = simulate([], 0, { alwaysOnline: true });
+    // One re-check per suspension, with up to 10% jitter, plus the free probe
+    // that notices the car is still there.
+    const boundSec = DEFAULT_TUNING.suspendSec * 1.1 + DEFAULT_TUNING.asleepSec;
+    for (const at of [180, 840]) {
+      const first = day.billedAt.find((t) => t >= at * MIN);
+      expect(first, `no billed read after ${at / 60}h`).toBeDefined();
+      const waited = (first! - at * MIN) / 1000;
+      expect(
+        waited,
+        `drive at ${at / 60}h was read after ${Math.round(waited / 60)} min ` +
+          `(bound ${Math.round(boundSec / 60)} min for a car that never sleeps)`,
+      ).toBeLessThanOrEqual(boundSec);
+    }
+  });
+
   it('the replayed day stays well under the daily allowance', () => {
     const day = simulate(DRIVES);
     expect(day.billedAt.length).toBeLessThan(ALLOWANCE / 2);

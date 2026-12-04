@@ -6,6 +6,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A car that stays awake while parked (Sentry, Camp or Dog mode, or one that
+  simply does not sleep) is now read on the 30-minute re-check instead of every
+  five minutes. Its drives are not missed, but the first read can be 18–25
+  minutes late, and it costs about 50–90 billed reads a day instead of spending
+  the whole allowance before noon. `docs/TESLA_SETUP.md` §7 states the limit,
+  the alternatives and what each wake costs, and a unit test pins the bound so
+  it cannot get worse silently.
+
 ### Fixed
 
 - The `migrate` role prints an actionable message when the database rejects
