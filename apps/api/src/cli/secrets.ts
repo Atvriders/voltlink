@@ -356,12 +356,17 @@ async function main(): Promise<void> {
     }
     case 'import': {
       const result = importSecrets(SECRETS_DIR, process.env);
+      // This line is what an operator reads while recovering from a wrong-order
+      // upgrade, so it says what happened rather than "imported nothing" next
+      // to a list of three values that were just replaced.
+      const parts: string[] = [];
+      if (result.written.length > 0) parts.push(`imported ${result.written.join(', ')}`);
+      if (result.replaced.length > 0)
+        parts.push(`replaced the adopted defaults for ${result.replaced.join(', ')}`);
+      if (result.skipped.length > 0)
+        parts.push(`kept the live values ${result.skipped.join(', ')}`);
       console.log(
-        `[voltlink] secrets: imported ${result.written.join(', ') || 'nothing'}` +
-          (result.replaced.length ? `; replaced ${result.replaced.join(', ')}` : '') +
-          (result.skipped.length
-            ? ` (kept existing live values: ${result.skipped.join(', ')})`
-            : ''),
+        `[voltlink] secrets: ${parts.length > 0 ? parts.join('; ') : 'nothing to import'}`,
       );
       if (result.skipped.length > 0) {
         console.log(
