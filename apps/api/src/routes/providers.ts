@@ -17,6 +17,7 @@ import {
 } from '../providers/registry';
 import { env } from '../core/env';
 import { teslaAuthorizeUrl, teslaExchangeCode } from '../providers/tesla/oauth';
+import { TeslaApiError } from '../providers/tesla/classify';
 import { seedDemoWorld } from '../telemetry/seed';
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 import { ingestVehicleState } from '../telemetry/ingest';
@@ -256,8 +257,30 @@ providersRouter.get(
         entityId: account.id,
       });
       res.redirect(`/providers?connected=tesla&account=${account.id}`);
-    } catch {
-      res.redirect(`${env.PUBLIC_URL}/providers?tesla_error=exchange_failed`);
+    } catch (err) {
+      // Review B5: this was `catch {}`. On the live install the owner's connect
+      // attempt failed and left no log line, no audit row, and a redirect code
+      // that says only "exchange_failed" — the three facts that would have
+      // named the cause were all thrown away.
+      const reason =
+        err instanceof TeslaApiError
+          ? `status=${err.status} category=${err.category}`
+          : err instanceof Error
+            ? err.message.replace(/\s+/g, ' ').slice(0, 200)
+            : 'unknown';
+      // Never a token: `reason` is a status and a category, or an error
+      // message without request details.
+      console.warn(`[voltlink] tesla connect callback failed: ${reason}`);
+      await audit({
+        actorId: row.userId,
+        organizationId: row.organizationId,
+        action: 'provider.connect_tesla_failed',
+        entityType: 'provider',
+        entityId: 'tesla',
+        details: { reason },
+      });
+      const code = err instanceof TeslaApiError ? err.category : 'exchange_failed';
+      res.redirect(`${env.PUBLIC_URL}/providers?tesla_error=${encodeURIComponent(code)}`);
     }
   },
 );
