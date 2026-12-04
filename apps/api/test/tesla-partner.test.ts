@@ -11,9 +11,13 @@
 process.env.NODE_ENV = 'test';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { initRedis } from '../src/core/redis';
 import { startFakeTesla, type FakeTesla } from './fakes/fakeTesla';
-import { registerPartner } from '../src/providers/tesla/partner';
+import { registerPartner, teslaPublicKey } from '../src/providers/tesla/partner';
 
 let auth: FakeTesla;
 let fleet: FakeTesla;
@@ -66,5 +70,31 @@ describe('partner registration uses the auth host for the token', () => {
       Record<string, unknown> | undefined;
     expect(body?.grant_type).toBe('client_credentials');
     expect(String(body?.scope)).not.toContain('offline_access');
+  });
+});
+
+// Review B7: the key file is mounted AFTER the first boot on a real install
+// (the volume starts empty), so a missing key must not be remembered. The
+// cached `null` meant /.well-known answered 404 until the process restarted.
+describe('the public key is read again once it appears (B7)', () => {
+  it('stops answering null when the file arrives later', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tesla-key-'));
+    const file = path.join(dir, 'public-key.pem');
+    process.env.TESLA_PUBLIC_KEY_FILE = file;
+    try {
+      expect(teslaPublicKey(), 'no key file yet').toBeNull();
+      const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+      fs.writeFileSync(file, publicKey.export({ type: 'spki', format: 'pem' }) as string);
+      const key = teslaPublicKey();
+      expect(key, 'the key appeared and was never read').not.toBeNull();
+      expect(key!.hex.startsWith('04')).toBe(true);
+      expect(key!.hex).toHaveLength(130); // uncompressed P-256 point
+      // A key that loaded stays cached: the point of the fix is that only
+      // FAILURES are retried, not that every request re-reads the file.
+      expect(teslaPublicKey()).toEqual(key);
+    } finally {
+      delete process.env.TESLA_PUBLIC_KEY_FILE;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

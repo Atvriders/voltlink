@@ -8,7 +8,7 @@ import { setSetting } from '../../core/settings';
 import { regionBase, teslaConfig } from './config';
 import { classify } from './classify';
 
-let cachedKey: { pem: string; hex: string } | null | undefined;
+let cachedKey: { pem: string; hex: string } | undefined;
 
 export function teslaPublicKey(): { pem: string; hex: string } | null {
   if (cachedKey !== undefined) return cachedKey;
@@ -24,10 +24,17 @@ export function teslaPublicKey(): { pem: string; hex: string } | null {
       Buffer.from(jwk.x, 'base64url').toString('hex') +
       Buffer.from(jwk.y, 'base64url').toString('hex');
     cachedKey = { pem, hex };
+    return cachedKey;
   } catch {
-    cachedKey = null;
+    // Review B7: only a key that LOADED is cached. A missing or malformed key
+    // used to be remembered as `null` for the life of the process, so the
+    // install answered 404 on /.well-known forever after the file appeared —
+    // and the live path that matters is exactly that: the first boot has no
+    // key (the volume is created empty), the owner mounts one, and Tesla asks
+    // for it minutes later. Retry on the next request instead; this endpoint
+    // is rare, and a `stat` plus a small read is cheaper than a restart.
+    return null;
   }
-  return cachedKey;
 }
 
 export async function partnerToken(base: string): Promise<{ accessToken: string }> {
