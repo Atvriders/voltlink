@@ -85,6 +85,10 @@ COPY --from=build /app/apps/api/openapi.json ./openapi.json
 COPY --from=build /app/apps/api/web-dist ./web-dist
 COPY --chmod=0555 docker/entrypoint.sh /usr/local/bin/voltlink-entrypoint
 COPY --chmod=0555 docker/healthcheck.sh /usr/local/bin/voltlink-healthcheck
+# The secrets volume → environment derivation, shared by the entrypoint and the
+# healthcheck: Docker runs the healthcheck as a sibling process, so it cannot
+# inherit what the entrypoint exports.
+COPY --chmod=0555 docker/env-from-secrets.sh /usr/local/bin/voltlink-env.sh
 COPY --from=build /app/scripts/healthcheck-probe.mjs /app/healthcheck-probe.mjs
 # Consistent product name in container labels (spec L108).
 LABEL org.opencontainers.image.title="VoltLink" \

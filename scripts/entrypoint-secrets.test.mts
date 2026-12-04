@@ -25,6 +25,8 @@ import { describe, expect, it } from 'vitest';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const entrypoint = `${repo}docker/entrypoint.sh`;
+const healthcheck = `${repo}docker/healthcheck.sh`;
+const envLib = `${repo}docker/env-from-secrets.sh`;
 
 // Stand-ins for the four files `secrets generate` writes plus one rotated key.
 const JWT = 'a'.repeat(64);
@@ -40,10 +42,11 @@ interface RunResult {
 }
 
 /**
- * Boots the entrypoint for `role` against a temp secrets volume and returns the
- * environment the role would have run with.
+ * Boots `script` for `role` against a temp secrets volume and returns the
+ * environment the stub `node` was given.
  */
-function boot(
+function run(
+  script: string,
   role: string,
   files: Record<string, string>,
   extraEnv: Record<string, string> = {},
@@ -53,6 +56,7 @@ function boot(
   const appDir = join(root, 'app');
   const bin = join(root, 'bin');
   const out = join(root, 'env.out');
+  const roleFile = join(root, 'role');
   mkdirSync(secrets, { recursive: true });
   mkdirSync(appDir, { recursive: true });
   mkdirSync(bin, { recursive: true });
@@ -60,18 +64,21 @@ function boot(
     writeFileSync(join(secrets, name), value, { mode: 0o400 });
   }
 
-  // The stub stands in for `node dist/<role>.cjs`: it records the environment
-  // the entrypoint produced and exits without starting anything.
+  // The stub stands in for `node dist/<role>.cjs` (entrypoint) and for
+  // `node /app/healthcheck-probe.mjs` (healthcheck): it records the environment
+  // it was handed and exits without starting anything.
   const nodeStub = join(bin, 'node');
   writeFileSync(nodeStub, `#!/bin/sh\nenv > '${out}'\nexit 0\n`);
   chmodSync(nodeStub, 0o755);
 
-  const res = spawnSync('sh', [entrypoint, role], {
+  const res = spawnSync('sh', [script, role], {
     encoding: 'utf8',
     env: {
       PATH: `${bin}:${process.env.PATH ?? ''}`,
       HOME: root,
       SECRETS_DIR: secrets,
+      VOLTLINK_ENV_LIB: envLib,
+      VOLTLINK_ROLE_FILE: roleFile,
       VOLTLINK_APP_DIR: appDir,
       ...extraEnv,
     },
@@ -87,6 +94,12 @@ function boot(
   }
   return { status: res.status, env, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
 }
+
+const boot = (
+  role: string,
+  files: Record<string, string>,
+  extraEnv: Record<string, string> = {},
+): RunResult => run(entrypoint, role, files, extraEnv);
 
 const freshVolume = {
   jwt_secret: JWT,
@@ -161,5 +174,32 @@ describe('docker/entrypoint.sh — the secrets volume', () => {
       VOLTLINK_DATABASE_URL: 'postgresql://elsewhere:5432/voltlink',
     });
     expect(env.DATABASE_URL).toBeUndefined();
+  });
+});
+
+describe('docker/healthcheck.sh — the probe sees the same environment', () => {
+  // Docker starts the healthcheck as a SIBLING of the role, so anything the
+  // entrypoint exports into the role is invisible here. That is how worker and
+  // scheduler stayed "unhealthy, fails=3" in run 47273774507 while both were
+  // running: healthcheck-probe.mjs reads process.env.DATABASE_URL, which §2 had
+  // moved from the compose file into the entrypoint's own process.
+  it('hands the worker probe the database URL the entrypoint would assemble', () => {
+    const { status, env } = run(healthcheck, 'worker', freshVolume);
+    expect(status).toBe(0);
+    const url = `postgresql://voltlink:${PG_PASSWORD}@postgres:5432/voltlink`;
+    expect(env.DATABASE_URL).toBe(url);
+    // and the rest of the derivation comes along, since it is one code path
+    expect(env.JWT_SECRET).toBe(JWT);
+    expect(env.VL_MASTER_KEY).toBe(MASTER);
+  });
+
+  it('reads the role the entrypoint left behind, not a guess', () => {
+    const { env } = run(healthcheck, 'scheduler', freshVolume);
+    expect(env.DATABASE_URL).toBeDefined();
+  });
+
+  it('does not probe (and does not need the volume) for a role that only exits', () => {
+    const { status } = run(healthcheck, 'migrate', {});
+    expect(status).toBe(0);
   });
 });
