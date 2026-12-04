@@ -320,6 +320,55 @@ describe('ProvidersPage', () => {
     );
   });
 
+  it('explains a failed Tesla connect from the redirect (B5)', async () => {
+    // The callback redirects here with tesla_error=<code>; before the fix the
+    // page ignored it and a failure looked like a plain reload.
+    window.history.replaceState({}, '', '/providers?tesla_error=missing_scope');
+    renderPage('/providers', <ProvidersPage />);
+
+    expect(await screen.findByText(/missing a scope/i)).toBeInTheDocument();
+    // The query string is stripped so a refresh does not repeat the banner.
+    expect(window.location.search).toBe('');
+  });
+
+  it('says so when the Tesla connect succeeded (B5)', async () => {
+    window.history.replaceState({}, '', '/providers?connected=tesla&account=a1');
+    renderPage('/providers', <ProvidersPage />);
+
+    expect(await screen.findByText(/Import its vehicles/i)).toBeInTheDocument();
+  });
+
+  it('registers the install with Tesla and shows the per-region answer (B3)', async () => {
+    const user = userEvent.setup();
+    apiMock.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/providers') return [];
+      if (path === '/api/v1/providers/readiness') return [];
+      if (path === '/api/v1/admin/tesla/partner-registration')
+        return {
+          results: [
+            { region: 'na', ok: true },
+            { region: 'eu', ok: false, status: 403, detail: 'public key has not been served' },
+          ],
+        };
+      return null;
+    });
+    renderPage('/providers', <ProvidersPage />);
+
+    const button = await screen.findByRole('button', { name: /Register with Tesla/i });
+    await user.click(button);
+
+    await waitFor(() =>
+      expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/tesla/partner-registration', {
+        method: 'POST',
+        body: { regions: 'na,eu' },
+      }),
+    );
+    // Tesla's own status and text reach the screen, not just "failed".
+    expect(await screen.findByText(/NA: registered/)).toBeInTheDocument();
+    expect(await screen.findByText(/EU: not registered \(Tesla 403\)/)).toBeInTheDocument();
+    expect(await screen.findByText(/public key has not been served/)).toBeInTheDocument();
+  });
+
   it('shows an error alert when demo connect fails', async () => {
     const user = userEvent.setup();
     renderPage('/providers', <ProvidersPage />);

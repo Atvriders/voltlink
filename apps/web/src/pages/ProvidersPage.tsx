@@ -3,13 +3,58 @@
 
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, FlaskConical, Import, PlugZap, Trash2, XCircle } from 'lucide-react';
+import { CheckCircle2, FlaskConical, Import, PlugZap, Send, Trash2, XCircle } from 'lucide-react';
 import { api, ApiError } from '../api/client';
+import { useAuth } from '../auth/AuthContext';
 import { Badge, Button, Card, EmptyState, Field, Input, Modal, Spinner } from '../components/ui';
 import type { ProviderInfo, ProviderReadiness } from '@voltlink/shared';
 
+// Review B5: the callback redirects here with `connected=tesla` or
+// `tesla_error=<code>`, and this page read neither — so a failed connect looked
+// exactly like a page that had simply reloaded. The codes the callback can
+// produce are mapped to what the owner can do about them.
+const TESLA_ERROR_TEXT: Record<string, string> = {
+  invalid_state:
+    'The connection attempt expired or came from another browser. Start again from this page.',
+  exchange_failed: 'Tesla refused the authorization code. Start the connection again.',
+  invalid_request: 'Tesla rejected the request. Check the developer app’s redirect URI.',
+  missing_scope:
+    'The developer app is missing a scope. Add vehicle_device_data and vehicle_cmds in the Tesla developer portal.',
+  partner_not_registered:
+    'This install is not registered with Tesla in this region — use “Register with Tesla” above, and make sure the public key is served first (docs/TESLA_SETUP.md §4).',
+  billing_required:
+    'Tesla requires a payment method and a non-zero billing limit on the developer app.',
+  legal_region: 'Tesla does not allow Fleet API access in this region.',
+  rate_limited: 'Tesla is rate limiting this app. Wait a minute and try again.',
+};
+
+interface ConnectNotice {
+  kind: 'ok' | 'error';
+  text: string;
+}
+
 export default function ProvidersPage() {
   const qc = useQueryClient();
+  const { user } = useAuth();
+  // Read once, then strip the query string so a refresh does not repeat the
+  // banner and a shared URL does not carry a failure code around.
+  const [notice] = useState<ConnectNotice | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const err = params.get('tesla_error');
+    const ok = params.get('connected');
+    if (!err && !ok) return null;
+    window.history.replaceState({}, '', window.location.pathname);
+    if (err) {
+      return {
+        kind: 'error',
+        text: TESLA_ERROR_TEXT[err] ?? `Tesla connection failed (${err}).`,
+      };
+    }
+    return {
+      kind: 'ok',
+      text: 'Tesla account connected. Import its vehicles below — a connected account with no vehicles shows no data.',
+    };
+  });
   const { data: accounts, isLoading } = useQuery({
     queryKey: ['providers'],
     queryFn: () => api<ProviderInfo[]>('/api/v1/providers'),
@@ -21,6 +66,9 @@ export default function ProvidersPage() {
   const [tessieOpen, setTessieOpen] = useState(false);
   const [tessieToken, setTessieToken] = useState('');
   const [error, setError] = useState('');
+  const [registerResults, setRegisterResults] = useState<
+    { region: string; ok: boolean; status?: number; detail?: string }[] | null
+  >(null);
 
   const connectDemo = useMutation({
     mutationFn: () =>
@@ -82,6 +130,27 @@ export default function ProvidersPage() {
     }
   };
 
+  // Review B3: POST /admin/tesla/partner-registration existed with no way to
+  // reach it from the UI. Registering is per region, and since B2 the answer
+  // carries Tesla's own status and error text — so show it as-is rather than
+  // reducing a refusal to "failed".
+  const registerPartner = useMutation({
+    mutationFn: () =>
+      api<{ results: { region: string; ok: boolean; status?: number; detail?: string }[] }>(
+        '/api/v1/admin/tesla/partner-registration',
+        { method: 'POST', body: { regions: 'na,eu' } },
+      ),
+    onSuccess: (data) => setRegisterResults(data.results),
+    onError: (e) =>
+      setError(
+        e instanceof ApiError && e.status === 403
+          ? 'Only an instance administrator can register this install with Tesla.'
+          : e instanceof ApiError
+            ? e.message
+            : 'Registration failed',
+      ),
+  });
+
   const demo = accounts?.find((a) => a.provider === 'demo');
 
   return (
@@ -92,6 +161,19 @@ export default function ProvidersPage() {
           Connect real vehicles or explore with the fictional demo fleet
         </span>
       </div>
+
+      {notice && (
+        <div
+          className={
+            notice.kind === 'ok'
+              ? 'rounded-lg border border-ok/40 bg-ok/10 px-3 py-2 text-sm text-ok'
+              : 'rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger'
+          }
+          role={notice.kind === 'ok' ? 'status' : 'alert'}
+        >
+          {notice.text}
+        </div>
+      )}
 
       {error && (
         <div
@@ -140,6 +222,37 @@ export default function ProvidersPage() {
                 Connect with Tessie token
               </Button>
             </div>
+            {/* Review B3: instance admins register the install itself with
+                Tesla, per region. Everyone else never needs this. */}
+            {user?.isInstanceAdmin && (
+              <div className="mt-4 border-t border-line pt-3">
+                <p className="text-xs text-faint">
+                  Instance administrator: register <b>{window.location.host}</b> with Tesla's Fleet
+                  API once per region. The public key must already be served — check it first
+                  (docs/TESLA_SETUP.md §4).
+                </p>
+                <div className="mt-2 flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    loading={registerPartner.isPending}
+                    onClick={() => registerPartner.mutate()}
+                  >
+                    <Send size={14} /> Register with Tesla
+                  </Button>
+                </div>
+                {registerResults && (
+                  <ul className="mt-2 space-y-1 text-xs" role="status">
+                    {registerResults.map((r) => (
+                      <li key={r.region} className={r.ok ? 'text-ok' : 'text-danger'}>
+                        {r.region.toUpperCase()}: {r.ok ? 'registered' : 'not registered'}
+                        {r.status !== undefined && ` (Tesla ${r.status})`}
+                        {r.detail && !r.ok && ` — ${r.detail}`}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
           </Card>
         </div>
       )}
