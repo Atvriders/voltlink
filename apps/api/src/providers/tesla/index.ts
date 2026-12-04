@@ -91,11 +91,54 @@ export class TeslaProviderImpl implements VehicleProvider {
           : 'TESLA_COMMAND_PROXY_URL is not set; commands are unavailable.',
       },
     ];
+    // Review B4: the four checks above are all "someone typed a value". They
+    // were three green ticks on an install where no data could flow, because
+    // the key was not served, the domain was never registered, and the account
+    // had no vehicles. These are the checks that would have said so.
+    const key = (await import('./partner')).teslaPublicKey();
+    checks.push({
+      name: 'Partner public key',
+      ok: key !== null,
+      detail:
+        key === null
+          ? `No usable prime256v1 key at ${cfg.publicKeyFile}. Mount it (docs/TESLA_SETUP.md §4) — Tesla fetches this key while registering.`
+          : `Loaded from ${cfg.publicKeyFile}; served at /.well-known/appspecific/com.tesla.3p.public-key.pem.`,
+    });
+    const { getSetting } = await import('../../core/settings');
+    for (const region of ['na', 'eu'] as const) {
+      const raw = await getSetting(`tesla.partner.${region}`).catch(() => null);
+      const stored = ((): { domain?: string; ok?: boolean; at?: string } | null => {
+        if (!raw) return null;
+        try {
+          return JSON.parse(raw) as { domain?: string; ok?: boolean; at?: string };
+        } catch {
+          // A half-written setting is "not registered", never a crash.
+          return null;
+        }
+      })();
+      checks.push({
+        name: `Registration (${region.toUpperCase()})`,
+        ok: stored?.ok === true,
+        detail:
+          stored?.ok === true
+            ? `Registered for ${stored.domain ?? cfg.partnerDomain} on ${stored.at ?? 'an earlier run'}.`
+            : `Not registered with Tesla in ${region.toUpperCase()}. Use "Register with Tesla" on the Providers page.`,
+      });
+    }
     // P-TESLASIGN: per-vehicle key status from fleet_status (unbilled).
     if (ctx?.accountId) {
       const vehicles = await prisma.vehicle.findMany({
         where: { providerAccountId: ctx.accountId },
         select: { providerVehicleId: true },
+      });
+      // Review B6: "connected" with zero vehicles is the owner's symptom.
+      checks.push({
+        name: 'Vehicles imported',
+        ok: vehicles.length > 0,
+        detail:
+          vehicles.length > 0
+            ? `${vehicles.length} vehicle(s) imported.`
+            : 'No vehicles imported yet — the account is connected but nothing will appear until you import.',
       });
       for (const v of vehicles) {
         const fleet = await this.fleetStatus(ctx.accountId, v.providerVehicleId).catch(() => null);

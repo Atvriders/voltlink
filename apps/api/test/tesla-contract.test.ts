@@ -402,6 +402,30 @@ describe('Tesla provider-level flows', () => {
     expect(r.ok).toBe(false);
   });
 
+  it('readiness fails when the key is absent or the domain is unregistered (B4)', async () => {
+    // The panel used to show four ticks for "someone typed a value" on an
+    // install where nothing could flow: no key served, no registration, no
+    // vehicles. These are the checks that say so.
+    process.env.TESLA_PUBLIC_KEY_FILE = '/nonexistent/tesla/public-key.pem';
+    try {
+      const p = new TeslaProviderImpl();
+      const r = await p.readiness();
+      const key = r.checks.find((c) => c.name === 'Partner public key');
+      expect(key, 'no key check at all').toBeDefined();
+      expect(key?.ok).toBe(false);
+      expect(key?.detail).toMatch(/TESLA_SETUP\.md §4/);
+      for (const region of ['NA', 'EU']) {
+        const reg = r.checks.find((c) => c.name === `Registration (${region})`);
+        expect(reg, `no registration check for ${region}`).toBeDefined();
+        expect(reg?.ok).toBe(false);
+        expect(reg?.detail).toMatch(/Register with Tesla/);
+      }
+      expect(r.ok).toBe(false);
+    } finally {
+      delete process.env.TESLA_PUBLIC_KEY_FILE;
+    }
+  });
+
   it('fetchState online maps vehicle_data and reports live', async () => {
     const org = await prisma.organization.create({ data: { name: 'Tesla Org 2' } });
     const pa = await prisma.providerAccount.create({
