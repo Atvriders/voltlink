@@ -126,21 +126,32 @@ model:
 
 Default cadence, per vehicle:
 
-| Situation                  | Action              | Cadence       |
-| -------------------------- | ------------------- | ------------- |
-| Asleep / offline / unknown | `state`             | 2 min / 5 min |
-| Moving                     | `vehicle_data`      | 60 s          |
-| Charging                   | `vehicle_data`      | 180 s         |
-| Sentry on                  | `vehicle_data`      | 30 min        |
-| Parked, used < 15 min ago  | `vehicle_data`      | 10 min        |
-| Parked, quiet 15–60 min    | `state`             | 10 min        |
-| Parked, quiet > 60 min     | `state` (suspended) | 30 min        |
-| Daily budget spent         | `state`             | 10 min        |
+| Situation                    | Action              | Cadence       |
+| ---------------------------- | ------------------- | ------------- |
+| Asleep / offline / unknown   | `state`             | 2 min / 5 min |
+| **Just woke** (probe online) | `vehicle_data`      | immediately   |
+| Moving                       | `vehicle_data`      | 60 s          |
+| Charging                     | `vehicle_data`      | 180 s         |
+| Sentry on                    | `vehicle_data`      | 30 min        |
+| 0–5 min since activity       | `vehicle_data`      | 60 s          |
+| 5–15 min since activity      | `vehicle_data`      | 10 min        |
+| Parked, quiet 15–60 min      | `state`             | 10 min        |
+| Parked, quiet > 60 min       | `state` (suspended) | 30 min        |
+| Daily budget spent           | `state`             | 10 min        |
+
+A car that comes back from `asleep` or `offline` is read **immediately**, not
+after the next cadence tick. The phone key wakes the car as the driver walks up,
+so that read can land just before the car is put in gear; the 60-second window
+that follows is what catches the drive itself. It is bounded to five minutes, so
+a wake never restarts a long billed cadence.
 
 `suspended` is the battery guard as much as the money guard: an online Tesla
 stays awake while it is being polled, so backing off lets it fall asleep on its
-own. The suspension ends on its own — one billed re-check when the timer
-expires, or immediately if the owner opens the app or sends a command.
+own. While a suspension runs the car still gets free probes every 2 minutes —
+they cost nothing and do not keep it awake — so a car that wakes is seen at once.
+The suspension ends with exactly one billed re-check when its 30 minutes are up,
+and it clears itself: a car that stays awake is re-suspended rather than billed
+again 60 seconds later.
 
 A hard floor of 60 s between two billed requests applies to every state, so no
 combination of driving, command and re-check can bill more than 60 times an

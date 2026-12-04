@@ -221,6 +221,9 @@ export async function processTelemetryJob(payload: {
       const probe = await provider.fetchConnectivity(ctx, payload.providerVehicleId);
       const plan = planNextPoll({
         connectivity: probe.connectivity,
+        // A wake is decided by the planner (it owns isWake); this is how it
+        // learns the car had been asleep or offline.
+        previousConnectivity: pollState?.connectivity,
         // A free probe reads no telemetry, so it has no live activity to act
         // on. Passing the last snapshot here would let a stale "driving" keep
         // billing forever.
@@ -239,6 +242,7 @@ export async function processTelemetryJob(payload: {
         nextPollAt: new Date(plan.nextAt),
         nextAction: plan.action,
         mode: plan.mode,
+        ...(plan.activityAt === undefined ? {} : { lastActivityAt: new Date(plan.activityAt) }),
         ...suspendField(plan.suspendUntil),
       });
       poller.recordSuccess(account.id);

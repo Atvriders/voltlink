@@ -19,6 +19,8 @@ export interface PlannerInput {
   userActiveUntil: number | null;
   suspendedUntil: number | null;
   backoffUntil: number | null;
+  /** The connectivity recorded by the previous probe, to spot a wake. */
+  previousConnectivity?: string;
   /** True once the account has spent its daily device_data allowance. */
   budgetExhausted?: boolean;
   now: number;
@@ -31,6 +33,12 @@ export interface PlannerOutput {
   jitterSec: number;
   /** Set when this plan suspends the vehicle; the caller persists it. */
   suspendUntil?: number | null;
+  /**
+   * Set when this plan is evidence of activity (a wake): the caller writes it
+   * to lastActivityAt. The planner owns the decision so that the wake rule has
+   * one home, and the poller only persists what it is told.
+   */
+  activityAt?: number;
 }
 
 export interface PollTuning {
@@ -42,12 +50,25 @@ export interface PollTuning {
   sentrySec: number;
   idleSec: number;
   viewingSec: number;
+  /**
+   * Billed-read cadence for the first minutes after a wake or a drive ends.
+   * The phone key wakes the car as the driver walks up, so the read at the
+   * moment of waking can land just before the car is put in gear; a short
+   * burst is what catches the drive. It is BOUNDED by wakeWindowMin so a wake
+   * can never restart a long billed cadence.
+   */
+  wakeSec: number;
+  wakeWindowMin: number;
   /** Free-probe cadence once the car has gone quiet. */
   quietStateSec: number;
   idleSleepWindowMin: number;
   /** Minutes of quiet before the car is suspended. */
   suspendMin: number;
-  /** Free-probe cadence while suspended. */
+  /**
+   * How long a suspension lasts before one billed re-check. While it runs the
+   * car gets FREE probes (asleepSec), because a free probe neither bills nor
+   * keeps the car awake — slowing those down would only make wakes later.
+   */
   suspendSec: number;
   /** Hard floor between two BILLED fetches, whatever the state. */
   minVehicleDataSec: number;
@@ -64,6 +85,8 @@ export const DEFAULT_TUNING: PollTuning = {
   // quiet window this is what stops a parked car being billed and held awake.
   idleSec: 600,
   viewingSec: 60,
+  wakeSec: 60,
+  wakeWindowMin: 5,
   quietStateSec: 600,
   idleSleepWindowMin: 15,
   suspendMin: 60,
@@ -75,33 +98,60 @@ function jitter(sec: number): number {
   return sec + Math.round(sec * 0.1 * (Math.random() * 2 - 1));
 }
 
+/**
+ * True when a free probe saw the car come back from asleep or offline.
+ *
+ * One definition, used by the planner (to let a wake pre-empt a running
+ * suspension) and by the poller (to start the activity clock, which is what
+ * gives the bounded wake window). Two copies of this rule would drift, and a
+ * test that mirrored one of them would pass while the other was broken.
+ */
+export function isWake(
+  previousConnectivity: string | null | undefined,
+  connectivity: string,
+): boolean {
+  return (
+    connectivity === 'online' &&
+    (previousConnectivity === 'asleep' || previousConnectivity === 'offline')
+  );
+}
+
 export function planNextPoll(
   input: PlannerInput,
   tuning: PollTuning = DEFAULT_TUNING,
 ): PlannerOutput {
   const { now } = input;
+  // `undefined` means "leave the stored suspension alone"; an explicit `null`
+  // means "clear it". Dropping null here made a suspension permanent: the
+  // planner consumed the expiry as a re-check but could never end it, so every
+  // later plan was another billed re-check (POLL-01).
   const out = (
     action: PlannerOutput['action'],
     nextAt: number,
     mode: string,
     jitterSec = 0,
-    suspendUntil: number | null = null,
+    suspendUntil?: number | null,
   ): PlannerOutput => ({
     action,
     nextAt,
     mode,
     jitterSec,
-    ...(suspendUntil === null ? {} : { suspendUntil }),
+    ...(suspendUntil === undefined ? {} : { suspendUntil }),
   });
 
   // Every billed plan goes through here: a hard floor, so no combination of
   // states can schedule two billed fetches closer than minVehicleDataSec.
-  const billable = (nextAt: number, mode: string, jitterSec = 0): PlannerOutput => {
+  const billable = (
+    nextAt: number,
+    mode: string,
+    jitterSec = 0,
+    suspendUntil?: number | null,
+  ): PlannerOutput => {
     const floor =
       input.lastVehicleDataAt === null
         ? 0
         : input.lastVehicleDataAt + tuning.minVehicleDataSec * 1000;
-    return out('vehicle_data', Math.max(nextAt, floor), mode, jitterSec);
+    return out('vehicle_data', Math.max(nextAt, floor), mode, jitterSec, suspendUntil);
   };
 
   if (input.backoffUntil && now < input.backoffUntil)
@@ -118,6 +168,15 @@ export function planNextPoll(
   // A command is in flight: the owner asked for something, so bill for it.
   if (input.pendingCommandUntil && now < input.pendingCommandUntil) {
     return billable(now + jitter(tuning.pendingSec) * 1000, 'pending_command');
+  }
+  // A probe found the car awake again: it slept or dropped off the network and
+  // came back. Something is about to happen — a drive is the usual reason, and
+  // the phone key wakes the car as the driver walks up — so read it NOW and
+  // start the activity clock, which gives billed reads through the idle window.
+  // Without this a car that wakes after an hour of sleep was suspended for 30
+  // more minutes instead, and most drives were never seen (POLL-02).
+  if (isWake(input.previousConnectivity, input.connectivity)) {
+    return { ...billable(now, 'wake', 0, null), activityAt: now };
   }
 
   const activity = input.activity ?? {};
@@ -151,9 +210,11 @@ export function planNextPoll(
     );
   }
   // The suspension expired and a free probe found the car awake: one billed
-  // re-check decides whether it is being used or merely still awake.
+  // re-check decides whether it is being used or merely still awake. It also
+  // CLEARS the suspension, so a car that stays awake is not billed again in
+  // 60 s; the branch below re-suspends it if the read shows nothing happening.
   if (input.suspendedUntil && now >= input.suspendedUntil) {
-    return billable(now, 'suspend_recheck');
+    return billable(now, 'suspend_recheck', 0, null);
   }
 
   if (!input.lastActivityAt) return billable(now, 'first_fetch');
@@ -162,6 +223,12 @@ export function planNextPoll(
   if (idleFor >= tuning.suspendMin) {
     const until = now + jitter(tuning.suspendSec) * 1000;
     return out('state', until, 'suspended', 0, until);
+  }
+  // Just woke, or just stopped: read every minute for a few minutes, so a
+  // drive that starts seconds after the wake is not missed. Bounded, so the
+  // car is left alone again quickly.
+  if (idleFor <= tuning.wakeWindowMin) {
+    return billable(now + jitter(tuning.wakeSec) * 1000, 'wake_window');
   }
   // Quiet but not yet suspended: free probes only, so the car is left alone to
   // fall asleep by itself — which is what actually protects the battery.

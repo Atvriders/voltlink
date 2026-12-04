@@ -145,7 +145,9 @@ describe('round2 headline defects', () => {
           connectivity: 'online',
           activity: {},
           lastVehicleDataAt: null,
-          lastActivityAt: now - 1_000,
+          // Outside the 5-minute wake window: inside it, the planner reads every
+          // 60 s by design (POLL-02), which is a different branch.
+          lastActivityAt: now - 8 * 60_000,
           pendingCommandUntil: null,
           userActiveUntil: null,
           suspendedUntil: null,

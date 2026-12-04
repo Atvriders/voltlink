@@ -183,7 +183,8 @@ describe('a parked car stops costing money', () => {
     await processTelemetryJob({ accountId, vehicleId, providerVehicleId, action: 'vehicle_data' });
     const st = await prisma.vehiclePollState.findUniqueOrThrow({ where: { vehicleId } });
     expect(st.lastActivityAt).not.toBeNull();
-    expect(st.mode).toBe('idle');
+    // The read itself is activity, so the car sits in the short wake window.
+    expect(st.mode).toBe('wake_window');
   });
 
   it('20 quiet minutes produce a free probe and zero billed fetches', async () => {

@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   suspension could not happen. `lastActivityAt` is now written only when the
   car is actually driving, charging or in sentry, the quiet window (15 min) and
   the suspension (60 min) work, and both use the free `/vehicles/{vin}` probe.
+- A suspension now ends. The planner consumed an expired suspension as a billed
+  re-check but could not clear the stored value, so after the first suspension a
+  car that stayed awake was billed every 60 s until the daily allowance was
+  spent — and every drive after that was served by free probes only.
+- A car that wakes from `asleep`/`offline` is read immediately instead of being
+  suspended again, with a bounded five-minute 60-second window behind it so a
+  drive that starts seconds after the wake is still recorded.
 - The planner's charging branch never matched: `mapVehicleData` emits
   `charging`/`starting`, the planner compared `Charging`/`Starting`.
 - A billed `vehicle_data` fetch is now honoured as a distinct action: `state`

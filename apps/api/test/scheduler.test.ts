@@ -7,7 +7,9 @@ const base = {
   connectivity: 'online',
   activity: {},
   lastVehicleDataAt: Date.now() - 60_000,
-  lastActivityAt: Date.now() - 120_000,
+  // Outside the 5-minute wake window, so this is the plain idle branch. Inside
+  // it the planner reads every 60 s by design (POLL-02).
+  lastActivityAt: Date.now() - 8 * 60_000,
   pendingCommandUntil: null,
   userActiveUntil: null,
   suspendedUntil: null,
@@ -58,11 +60,18 @@ describe('parked cars stop costing money and stop staying awake', () => {
     ...extra,
   });
 
-  it('a car used 2 minutes ago is still billed, at the 10-minute idle cadence', () => {
+  it('a car used 2 minutes ago is read every minute, inside the wake window', () => {
     const plan = planNextPoll(park(2), DEFAULT_TUNING);
     expect(plan.action).toBe('vehicle_data');
+    expect(plan.mode).toBe('wake_window');
+    // 60 s cadence with -10% jitter.
+    expect(plan.nextAt - Date.now()).toBeGreaterThanOrEqual(54_000);
+  });
+
+  it('a car used 8 minutes ago is still billed, at the 10-minute idle cadence', () => {
+    const plan = planNextPoll(park(8), DEFAULT_TUNING);
+    expect(plan.action).toBe('vehicle_data');
     expect(plan.mode).toBe('idle');
-    // >= 9 minutes: 10 min cadence with -10% jitter.
     expect(plan.nextAt - Date.now()).toBeGreaterThanOrEqual(9 * 60_000);
   });
 
