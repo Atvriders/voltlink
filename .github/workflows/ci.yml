@@ -838,6 +838,11 @@ jobs:
     # anonymous pull, and creates the GitHub release.
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
+    # A tag run published v1.2.0 from a RED run: `checks` failed on a critical
+    # advisory and tag-release had no `needs:`, so it published anyway (report
+    # §7). With these gates a red tag run leaves a tag and no release, and R10
+    # applies: tags never move, so fix forward with the next version.
+    needs: [checks, secret-scan, compose-validate]
     permissions:
       actions: read
       contents: write
